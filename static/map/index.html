@@ -42,8 +42,8 @@ let WB,WF,WROFF,WC,WB2,WF2,WROFF2,WC2,RB,RF,RC,RW1,RB2,RF2,RC2,RW2,nl=0,nriv=0,n
 const GM=new Map();
 const CIDv=[];
 let ATAI=-1;   // 南极洲单元序号(应用户要求整个删除, 不参与绘制与高亮)
-let DATAV="0b151c46a52757b6ea65c6bb99aeb3e5";  // 数据指纹（对应 gzip 压缩版）；变化则自动重新下载
-let WATERV="a684fa86757ab29552e6ef9131aa4a0d";  // 水体数据指纹；变化则自动重新下载
+let DATAV="0b151c46a52757b6ea65c6bb99aeb3e5.r2";  // 数据指纹（对应 gzip 压缩版）；.r2 与 game.html 一致：强制旧投影约定(78°N顶)的缓存失效
+let WATERV="a684fa86757ab29552e6ef9131aa4a0d.r2";  // 水体数据指纹；变化则自动重新下载
 // 注: map_world.bin 现为 gzip 流（内容 magic 1f8b），下载后先解压再解析；兼容旧未压缩版(WMAP1)
 function idbOpen(){
   return new Promise((res,rej)=>{
@@ -298,10 +298,24 @@ async function loadData(){
 }
 // ---------- 空间索引（2° 网格，供拾取与裁剪） ----------
 const CS=2,GRD=new Map(),BIG=[];
-let EMPTY2=null;   // 粗版几何缺环的地块（上游简化时丢弃的小岛屿）：绘制时回退精版，避免缩小视图成海
+let EMPTY2=null;   // 粗版几何残缺的地块（缺失或简化时丢片，bbox 偏差>4px）：绘制时回退精版，避免缩小视图成海/缺岛
 function buildGrid(){
   EMPTY2=new Set();
-  for(let i=0;i<nf;i++)if(FR2[i+1]===FR2[i])EMPTY2.add(i);
+  for(let i=0;i<nf;i++){
+    if(FR2[i+1]===FR2[i]){EMPTY2.add(i);continue}
+    // 粗版整体 bbox 与精版 BOX 偏差>4px 说明简化时丢掉了成片岛屿，回退精版
+    let x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
+    for(let r=FR2[i];r<FR2[i+1];r++){
+      const a=ROFF2[r]*2,b=ROFF2[r+1]*2;
+      for(let p=a;p<b;p+=2){
+        const x=C2[p],y=C2[p+1];
+        if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      }
+    }
+    if(x1< x0)continue;
+    if(Math.abs(x0-BOX[i*4])>4||Math.abs(y0-BOX[i*4+1])>4||
+       Math.abs(x1-BOX[i*4+2])>4||Math.abs(y1-BOX[i*4+3])>4)EMPTY2.add(i);
+  }
   for(let i=0;i<nf;i++){
     const a=BOX[i*4],b=BOX[i*4+1],e=BOX[i*4+2],d=BOX[i*4+3];
     const x0=Math.floor((a/W*360+180)/CS),x1=Math.floor((e/W*360+180)/CS);
@@ -382,7 +396,7 @@ function interact(){
 function addRings(g,i){  // 向画布 g 的当前路径追加要素 i 的全部环(用 FRr/ROFFr/Cr 与当前副本偏移 OX)
   // 粗版几何缺环的地块回退精版顶点，避免缩小视图时该地块消失成海
   let F=FRr,O=ROFFr,CC=Cr;
-  if(F===FR2&&F[i+1]===F[i]){F=FR;O=ROFF;CC=C}
+  if(F===FR2&&(F[i+1]===F[i]||(EMPTY2&&EMPTY2.has(i)))){F=FR;O=ROFF;CC=C}
   for(let r=F[i];r<F[i+1];r++){
     const s=O[r]*2,t=O[r+1]*2;
     g.moveTo(CC[s]*scale+OX,CC[s+1]*scale+oy);

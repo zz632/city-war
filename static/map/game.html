@@ -811,7 +811,7 @@ let WB,WF,WROFF,WC,WB2,WF2,WROFF2,WC2,RB,RF,RC,RW1,RB2,RF2,RC2,RW2,nl=0,nl2=0,nr
 let ATAI=-1;
 let DATAV="0b151c46a52757b6ea65c6bb99aeb3e5.r2"; // .r2：历史上 DATAV 更新时旧版二进制仍在线上，部分客户端缓存了 78°N/85°N 投影不一致的旧数据（整体偏移一个 Y_SHIFT），追加后缀强制全部重新下载
 let WATERV="a684fa86757ab29552e6ef9131aa4a0d.r2";
-const SNAPV=2; // 快照渲染版本：底图样式/投影变更时 +1 使缓存失效
+const SNAPV=3; // 快照渲染版本：底图样式/投影变更时 +1 使缓存失效（3：85°N投影约定变更后旧快照未失效，整体升版强制重建）
 function isGz(b){try{const u=new Uint8Array(b,0,2);return u[0]===0x1f&&u[1]===0x8b}catch(e){return false}}
 async function gunzip(b){const ds=new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"));return await new Response(ds).arrayBuffer()}
 function idbOpen(){
@@ -1026,10 +1026,24 @@ async function loadData(){
 }
 // ---------- 空间索引 / 拾取 ----------
 const CS=2,GRD=new Map(),BIG=[];
-let EMPTY2=null;   // 粗版几何缺环的地块（上游简化时丢弃的小岛屿）：绘制时回退精版，避免缩小视图成海
+let EMPTY2=null;   // 粗版几何残缺的地块（缺失或简化时丢片，bbox 偏差>4px）：绘制时回退精版，避免缩小视图成海/缺岛
 function buildGrid(){
   EMPTY2=new Set();
-  for(let i=0;i<nf;i++)if(FR2[i+1]===FR2[i])EMPTY2.add(i);
+  for(let i=0;i<nf;i++){
+    if(FR2[i+1]===FR2[i]){EMPTY2.add(i);continue}
+    // 粗版整体 bbox 与精版 BOX 偏差>4px 说明简化时丢掉了成片岛屿，回退精版
+    let x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
+    for(let r=FR2[i];r<FR2[i+1];r++){
+      const a=ROFF2[r]*2,b=ROFF2[r+1]*2;
+      for(let p=a;p<b;p+=2){
+        const x=C2[p],y=C2[p+1];
+        if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;
+      }
+    }
+    if(x1< x0)continue;
+    if(Math.abs(x0-BOX[i*4])>4||Math.abs(y0-BOX[i*4+1])>4||
+       Math.abs(x1-BOX[i*4+2])>4||Math.abs(y1-BOX[i*4+3])>4)EMPTY2.add(i);
+  }
   for(let i=0;i<nf;i++){
     if(i===ATAI)continue;
     const a=BOX[i*4],b=BOX[i*4+1],e=BOX[i*4+2],d=BOX[i*4+3];
@@ -1123,7 +1137,7 @@ function focusMyRegion(){
 function addRings(g,i){
   // 粗版几何缺环的地块回退精版顶点，避免缩小视图时该地块消失成海
   let F=FRr,O=ROFFr,CC=Cr;
-  if(F===FR2&&F[i+1]===F[i]){F=FR;O=ROFF;CC=C}
+  if(F===FR2&&(F[i+1]===F[i]||(EMPTY2&&EMPTY2.has(i)))){F=FR;O=ROFF;CC=C}
   for(let r=F[i];r<F[i+1];r++){
     const s=O[r]*2,t=O[r+1]*2;
     g.moveTo(CC[s]*scale+OX,CC[s+1]*scale+oy);
@@ -1248,10 +1262,16 @@ async function loadCachedSnap(){
     const blob=await idbGet("snap",SNAPV+"|"+DATAV+"|"+WATERV);
     if(!blob)return false;
     snapCoarse=false; // 缓存快照始终是精细版
-    if(window.createImageBitmap){snap=await createImageBitmap(blob);return true}
-    const url=URL.createObjectURL(blob);const img=new Image();
-    await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=url});
-    snap=img;return true;
+    if(window.createImageBitmap){snap=await createImageBitmap(blob)}
+    else{
+      const url=URL.createObjectURL(blob);const img=new Image();
+      await new Promise((res,rej)=>{img.onload=res;img.onerror=rej;img.src=url});
+      snap=img;
+    }
+    // 尺寸校验：旧投影约定(78°N顶, 2327高)或其他版本快照直接丢弃重建，防止整图错位
+    const w=snap.width||snap.naturalWidth, h=snap.height||snap.naturalHeight;
+    if(w!==W||h!==H){snap=null;return false}
+    return true;
   }catch(e){return false}
 }
 // ---------- 水体 ----------
