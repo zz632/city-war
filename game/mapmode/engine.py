@@ -135,6 +135,10 @@ class MapGame:
         self.paused = False     # 投票暂停（S5）
         self.pause_votes = set()
         self.sec = 0.0          # 对局已进行秒数（暂停时冻结），用于开局保护期
+        # ---- 外交提案（规则 13） ----
+        self.proposals = {}     # id -> 提案 dict（type: passage/trade/gift）
+        self.next_prop_id = 1
+        self.passage = set()    # {(grantor, traveler)}：grantor 允许 traveler 借道其领土
 
     # ---------- 选地 ----------
     def pick(self, pid, region_i):
@@ -446,8 +450,12 @@ class MapGame:
             dst = self.regions.get(to_i)
             if self.sec < PEACE_SECONDS and dst and self._is_enemy_target(dst, pid):
                 return False, '开局保护期（剩 %d 秒），禁止攻击玩家' % int(PEACE_SECONDS - self.sec)
-            # 寻路：先陆路 BFS；不可达则跨海直航（出发地须有己方港口，公海任意通行）
-            path = mdata.find_path(from_i, to_i)
+            # 寻路：先陆路 BFS（绕开无借道许可的他人领地，规则 13.1）；
+            # 不可达则跨海直航（出发地须有己方港口，公海任意通行）
+            blocked = {i for i, rr in self.regions.items()
+                       if rr['owner'] is not None and rr['owner'] != pid
+                       and (str(rr['owner']), str(pid)) not in self.passage}
+            path = mdata.find_path(from_i, to_i, blocked)
             if path:
                 legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
                         for k in range(len(path) - 1)]
@@ -512,9 +520,15 @@ class MapGame:
                     dirty_regions.add(i)
                 dirty_players.add(r['owner'])
 
-            # 2) 行军（海陆分段速度：陆 83km/s，海 166km/s）
+            # 2) 行军（海陆分段速度：陆 83km/s，海 166km/s）+ 行军兵耗（规则 4.2：无营地减半）
             arrived = []
             for a in self.armies:
+                op = self.players.get(a['pid'])
+                if op and op.alive and a['troops'] > 0:
+                    op.money -= a['troops'] * UPKEEP_SOLDIER * dt
+                    if op.money < 0:
+                        op.money = 0
+                    dirty_players.add(a['pid'])
                 remain = dt
                 while remain > 1e-9 and a['pos_km'] < a['total_km']:
                     speed = self._speed_at(a)
@@ -550,6 +564,11 @@ class MapGame:
                     p.alive = False
                     self.elim_order.append(pid)
                     dirty_players.add(pid)
+                    # 出局清理：撤销其借道许可、删除其相关提案
+                    self.passage = {(g, t) for (g, t) in self.passage
+                                    if g != str(pid) and t != str(pid)}
+                    self.proposals = {k: v for k, v in self.proposals.items()
+                                      if v['from'] != str(pid) and v['to'] != str(pid)}
             alive = [p for p in self.players.values() if p.alive]
             if len(alive) <= 1 and self.phase == 'playing':
                 self.phase = 'finished'
@@ -595,6 +614,9 @@ class MapGame:
                 'paused': self.paused,
                 'pause_votes': list(self.pause_votes),
                 'sec': self.sec,
+                'proposals': [dict(p) for p in self.proposals.values()],
+                'next_prop_id': self.next_prop_id,
+                'passage': [list(k) for k in self.passage],
             }
 
     @classmethod
@@ -633,6 +655,9 @@ class MapGame:
         g.paused = bool(snap.get('paused'))
         g.pause_votes = set(snap.get('pause_votes', []))
         g.sec = float(snap.get('sec', 0.0))
+        g.proposals = {int(p['id']): p for p in snap.get('proposals', [])}
+        g.next_prop_id = snap.get('next_prop_id', 1)
+        g.passage = set((str(a), str(b)) for a, b in snap.get('passage', []))
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -876,6 +901,201 @@ class MapGame:
             r['troops'] = 0
             if r['owner'] is None:
                 del self.regions[i]
+
+    # ---------- 外交提案（规则 13：借道 / 交易 / 赠送） ----------
+    # 联合出兵无需专门机制：多攻方战场天然支持（各自出兵同一目标即可）
+    # 集资建设施 = 赠送资金 + 对方就地建造
+    def _clean_side(self, side):
+        """规范化提案一侧 payload：{'money','troops','src','dst','region'}"""
+        side = side or {}
+
+        def _ri(v):
+            try:
+                return int(v)
+            except (TypeError, ValueError):
+                return None
+        return {
+            'money': int(side.get('money') or 0),
+            'troops': int(side.get('troops') or 0),
+            'src': _ri(side.get('src')),      # 军队来源地（出兵方驻军地）
+            'dst': _ri(side.get('dst')),      # 军队送入地（接收方领土）
+            'region': _ri(side.get('region')),  # 转让领土
+        }
+
+    def _check_side(self, side, giver, taker):
+        """校验一侧 payload 当前是否可执行。返回错误消息或 None"""
+        if side['money'] < 0 or side['troops'] < 0:
+            return '数额不能为负'
+        gp = self.players.get(giver)
+        if side['money'] > 0:
+            if not gp or not gp.alive:
+                return '出价方不存在或已出局'
+            if gp.money < side['money']:
+                return '资金不足（需 %d 元）' % side['money']
+        if side['troops'] > 0:
+            r = self.regions.get(side['src'])
+            if not r or r['garrison'] != giver or r['troops'] < side['troops']:
+                return '部队来源地驻军不足'
+            dst_r = self.regions.get(side['dst'])
+            if not dst_r or dst_r['owner'] != taker:
+                return '军队送入地必须是对方领土'
+            if side['src'] in self.battles:
+                return '部队来源地交战中'
+            # 援助行军同样受借道规则约束
+            blocked = {i for i, rr in self.regions.items()
+                       if rr['owner'] is not None and rr['owner'] != giver
+                       and (str(rr['owner']), str(giver)) not in self.passage}
+            if not mdata.find_path(side['src'], side['dst'], blocked) \
+                    and not self.regions.get(side['src'], {}).get('b', {}).get('port'):
+                return '军队无陆路可达且来源地未建港口'
+        if side['region'] is not None:
+            r = self.regions.get(side['region'])
+            if not r or r['owner'] != giver:
+                return '转让地块必须属于出价方'
+            if side['region'] in self.battles:
+                return '该地块交战中，无法转让'
+        return None
+
+    def _exec_side(self, side, giver, taker, dirty):
+        """执行一侧 payload（资金/军队/领土），调用前须 _check_side 通过"""
+        gp, tp = self.players[giver], self.players[taker]
+        if side['money'] > 0:
+            gp.money -= side['money']
+            tp.money += side['money']
+        if side['region'] is not None:
+            r = self.regions[side['region']]
+            r['owner'] = taker
+            r['garrison'] = taker   # 该地驻军（含部队）随之易主
+            r['conquest'] = False   # 友好转让：可征兵
+            r['recruited'] = 0.0
+            dirty.add(side['region'])
+        if side['troops'] > 0:
+            # 军事援助：从 src 拆兵，自动行军至 dst（路线校验已在 _check_side）
+            self.regions[side['src']]['troops'] -= side['troops']
+            self.pending_regions.add(side['src'])
+            blocked = {i for i, rr in self.regions.items()
+                       if rr['owner'] is not None and rr['owner'] != giver
+                       and (str(rr['owner']), str(giver)) not in self.passage}
+            path = mdata.find_path(side['src'], side['dst'], blocked)
+            if path:
+                legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
+                        for k in range(len(path) - 1)]
+            else:
+                path = [side['src'], side['dst']]
+                legs = [{'mode': 'sea', 'km': mdata.segment_km(side['src'], side['dst'])}]
+            self.armies.append({
+                'id': self.next_army_id, 'pid': taker, 'troops': side['troops'],
+                'path': path, 'legs': legs, 'pos_km': 0.0,
+                'total_km': sum(l['km'] for l in legs),
+            })
+            self.next_army_id += 1
+
+    def dip_propose(self, pid, to_pid, ptype, give, want, note=''):
+        """发起外交提案。passage=请求借道；trade=交易；gift=赠送（单方面付出）"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            p = self.players.get(pid)
+            if not p or not p.alive:
+                return False, '你不能发起提案'
+            if str(pid) == str(to_pid):
+                return False, '不能对自己提案'
+            q = self.players.get(to_pid)
+            if not q or not q.alive:
+                return False, '对方不存在或已出局'
+            if ptype not in ('passage', 'trade', 'gift'):
+                return False, '未知提案类型'
+            give = self._clean_side(give)
+            want = self._clean_side(want)
+            if ptype == 'passage':
+                give = want = self._clean_side({})
+            else:
+                if ptype == 'gift' and (want['money'] or want['troops']
+                                        or want['region'] is not None):
+                    return False, '赠送类型不能要求回报'
+                if not (give['money'] or give['troops'] or give['region'] is not None
+                        or want['money'] or want['troops'] or want['region'] is not None):
+                    return False, '提案内容不能为空'
+                err = self._check_side(give, pid, to_pid)
+                if err:
+                    return False, '出价有误：%s' % err
+                err = self._check_side(want, to_pid, pid)
+                if err:
+                    return False, '要求有误：%s' % err
+            prop = {'id': self.next_prop_id, 'type': ptype, 'from': str(pid), 'to': str(to_pid),
+                    'give': give, 'want': want, 'note': str(note)[:100], 'ts': time.time()}
+            self.next_prop_id += 1
+            self.proposals[prop['id']] = prop
+            return True, prop
+
+    def dip_respond(self, pid, prop_id, accept):
+        """应答提案：拒绝=删除；接受=借道授权 / 原子结算交易。
+        结算前重新校验，任一条件已失效则整体失败（提案保留，可重试或拒绝）"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            prop = self.proposals.get(int(prop_id))
+            if not prop:
+                return False, '提案不存在'
+            if prop['to'] != str(pid):
+                return False, '只有提案对象可以应答'
+            if not accept:
+                del self.proposals[prop['id']]
+                return True, {'action': 'declined', 'prop': prop}
+            if prop['type'] == 'passage':
+                self.passage.add((prop['to'], prop['from']))  # to 授予 from 借道
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            dirty = set()
+            err = self._check_side(prop['give'], prop['from'], prop['to'])
+            if err:
+                return False, '出价方条件已变化：%s' % err
+            err = self._check_side(prop['want'], prop['to'], prop['from'])
+            if err:
+                return False, '应答方条件已变化：%s' % err
+            self._exec_side(prop['give'], prop['from'], prop['to'], dirty)
+            self._exec_side(prop['want'], prop['to'], prop['from'], dirty)
+            del self.proposals[prop['id']]
+            self.pending_regions |= dirty
+            return True, {'action': 'accepted', 'prop': prop}
+
+    def dip_cancel(self, pid, prop_id):
+        """发起方撤回提案"""
+        with self.lock:
+            prop = self.proposals.get(int(prop_id))
+            if not prop or prop['from'] != str(pid):
+                return False, '只有提案发起方可以撤回'
+            del self.proposals[prop['id']]
+            return True, prop
+
+    def passage_revoke(self, pid, target):
+        """单方撤销授予对方的借道许可（不影响已在途的军队）"""
+        with self.lock:
+            key = (str(pid), str(target))
+            if key not in self.passage:
+                return False, '你没有授予该玩家借道'
+            self.passage.discard(key)
+            return True, key
+
+    def dip_view(self, pid):
+        """本人外交视图：与我相关的提案 + 借道关系"""
+        with self.lock:
+            props = []
+            for pr in self.proposals.values():
+                if pr['from'] == str(pid) or pr['to'] == str(pid):
+                    d = dict(pr)
+                    d['dir'] = 'out' if pr['from'] == str(pid) else 'in'
+                    f = self.players.get(pr['from'])
+                    t = self.players.get(pr['to'])
+                    d['from_name'] = f.name if f else '?'
+                    d['to_name'] = t.name if t else '?'
+                    props.append(d)
+            props.sort(key=lambda x: x['id'])
+            pin = sorted(g for (g, t) in self.passage if t == str(pid)
+                         and g in self.players and self.players[g].alive)
+            pout = sorted(t for (g, t) in self.passage if g == str(pid)
+                          and t in self.players and self.players[t].alive)
+            return {'proposals': props, 'passage_in': pin, 'passage_out': pout}
 
     # ---------- 视野迷雾（规则 8） ----------
     def _watch_radius(self, pid):

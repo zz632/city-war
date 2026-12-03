@@ -55,12 +55,16 @@ def segment_km(a, b):
     return haversine_km(ra['lon'], ra['lat'], rb['lon'], rb['lat'])
 
 
-def find_path(start, goal):
-    """BFS 陆路寻路（跨海需港口，二期实装），返回地块序列或 None"""
+def find_path(start, goal, blocked=None):
+    """BFS 陆路寻路，返回地块序列或 None。
+    blocked: 需绕开的地块集合（借道规则：无许可的他人领地）；goal 永不绕开（目的地=开战/进驻）"""
     regs = _load()
     if int(start) not in regs or int(goal) not in regs:
         return None
     start, goal = int(start), int(goal)
+    blocked = set(blocked or ())
+    blocked.discard(goal)
+    blocked.discard(start)
     if start == goal:
         return [start]
     prev = {start: None}
@@ -70,7 +74,7 @@ def find_path(start, goal):
         cur = queue[qi]
         qi += 1
         for nb in regs[cur]['adj']:
-            if nb in prev:
+            if nb in prev or nb in blocked:
                 continue
             prev[nb] = cur
             if nb == goal:

@@ -698,6 +698,88 @@ def _register():
                 traceback.print_exc()
                 _emit('mm_error', {'message': '服务器内部错误'}, room=request.sid)
 
+    # ---- 地图模式外交提案（规则 13：借道/交易/赠送） ----
+
+    def _dip_push_view(room_id, game, pids):
+        """给相关玩家推送各自外交视图"""
+        for pid in pids:
+            sid = _dip_sid(pid)
+            if sid:
+                socketio.emit('dip_view', game.dip_view(pid), room=sid)
+
+    @socketio.on('dip_propose')
+    def on_dip_propose(data):
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.dip_propose(player_id, data.get('to_pid'), data.get('ptype'),
+                                   data.get('give') or {}, data.get('want') or {},
+                                   data.get('note') or '')
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id, res['to']])
+        _emit('toast_msg', {'message': '提案已发送'}, room=request.sid)
+        sid = _dip_sid(res['to'])
+        if sid:
+            _emit('toast_msg', {'message': '收到外交提案，请到「外交」页处理'}, room=sid)
+
+    @socketio.on('dip_respond')
+    def on_dip_respond(data):
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.dip_respond(player_id, data.get('prop_id'), bool(data.get('accept')))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            _dip_push_view(room.id, game, [player_id])
+            return
+        prop = res['prop']
+        other = prop['from'] if prop['to'] == str(player_id) else prop['to']
+        _dip_push_view(room.id, game, [player_id, other])
+        # 结算涉及归属/资金变更：立即回传双方完整状态（不带底图）
+        if res.get('action') == 'accepted' and prop['type'] != 'passage':
+            for pid2 in {player_id, other}:
+                sid = _dip_sid(pid2)
+                if sid:
+                    socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False), room=sid)
+        verb = '接受' if res.get('action') == 'accepted' else '拒绝'
+        sid = _dip_sid(other)
+        if sid:
+            _emit('toast_msg', {'message': '对方%s了你的提案' % verb}, room=sid)
+
+    @socketio.on('dip_cancel')
+    def on_dip_cancel(data):
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.dip_cancel(player_id, data.get('prop_id'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id, res['to']])
+
+    @socketio.on('dip_revoke')
+    def on_dip_revoke(data):
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.passage_revoke(player_id, data.get('target'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id, res[1]])
+        sid = _dip_sid(res[1])
+        if sid:
+            _emit('toast_msg', {'message': '你的借道许可被撤销了'}, room=sid)
+
+    @socketio.on('dip_view_req')
+    def on_dip_view_req(data):
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        _dip_push_view(room.id, game, [player_id])
+
     # ---- 外交聊天（规则 12：公开频道外新增私聊/群聊，MongoDB 持久化） ----
 
     def _dip_sid(pid):

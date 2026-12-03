@@ -151,9 +151,11 @@ background:#faf9f4;border-radius:8px;padding:22px 26px;box-shadow:0 8px 40px rgb
     <div id="chatTabs">
       <span class="ctab sel" id="tabPub" onclick="chatTab('pub')">公开频道</span>
       <span class="ctab" id="tabDip" onclick="chatTab('dip')">私聊·群聊 <b id="dipBadge"></b></span>
+      <span class="ctab" id="tabDipx" onclick="chatTab('dipx')">外交 <b id="dipxBadge"></b></span>
     </div>
     <div id="msgs"></div>
     <div id="convArea" style="display:none"></div>
+    <div id="dipArea" style="display:none"></div>
     <div id="chatRow">
       <input id="chatIn" placeholder="对全场发言…" maxlength="200">
       <button id="chatSend">发送</button>
@@ -639,10 +641,122 @@ function chatTab(t){
   DIP_TAB=t;
   document.getElementById("tabPub").classList.toggle("sel",t==="pub");
   document.getElementById("tabDip").classList.toggle("sel",t==="dip");
+  document.getElementById("tabDipx").classList.toggle("sel",t==="dipx");
   document.getElementById("msgs").style.display=t==="pub"?"block":"none";
   document.getElementById("convArea").style.display=t==="dip"?"block":"none";
+  document.getElementById("dipArea").style.display=t==="dipx"?"block":"none";
   if(t==="dip")socket.emit("conv_list_req",{room_id:ROOM_ID,player_id:MY_PID});
+  if(t==="dipx")socket.emit("dip_view_req",{room_id:ROOM_ID,player_id:MY_PID});
   renderConvArea();
+  if(t==="dipx")renderDipArea();
+}
+// ---------- 外交提案（规则 13：借道/交易/赠送） ----------
+let DIP_PROPS=[],DIP_PASS={in:[],out:[]},DIP_TYPE="trade";
+function dipDesc(side){
+  const parts=[];
+  if(side.money)parts.push(fmt(side.money)+"元");
+  if(side.troops)parts.push(fmt(side.troops)+"兵"+(side.src?"自#"+side.src:"")+(side.dst?"→#"+side.dst:""));
+  if(side.region!=null)parts.push("地块#"+side.region);
+  return parts.length?parts.join(" + "):"（无）";
+}
+function renderDipArea(){
+  const el=document.getElementById("dipArea");
+  if(!el)return;
+  const badge=document.getElementById("dipxBadge");
+  const nIn=DIP_PROPS.filter(p=>p.dir==="in").length;
+  badge.textContent=nIn?("📜"+nIn):"";
+  let h="";
+  if(DIP_PROPS.length){
+    h+='<div class="convSec">提案</div>';
+    for(const p of DIP_PROPS){
+      const tn=p.dir==="out"?("发给 "+p.to_name):("来自 "+p.from_name);
+      const tn2=p.type==="passage"?"借道":p.type==="trade"?"交易":"赠送";
+      h+='<div class="convItem" style="flex-wrap:wrap"><span>📜 '+tn2+' · '+esc(tn)+'</span>';
+      if(p.type==="passage"){
+        h+='<div class="dim" style="width:100%">'+(p.dir==="out"?"请求对方允许我军借道其领土":"请求允许对方军队借道我方领土")+'</div>';
+      }else{
+        h+='<div class="dim" style="width:100%">对方出：'+esc(dipDesc(p.dir==="out"?p.give:p.want))+' · 我方出：'+esc(dipDesc(p.dir==="out"?p.want:p.give))+'</div>';
+      }
+      if(p.note)h+='<div class="dim" style="width:100%">💬 '+esc(p.note)+'</div>';
+      h+='<div style="width:100%">';
+      if(p.dir==="in")h+='<button class="pbtn" onclick="dipResp('+p.id+',true)">✓ 接受</button><button class="pbtn" onclick="dipResp('+p.id+',false)">✗ 拒绝</button>';
+      else h+='<button class="pbtn" onclick="dipCancel('+p.id+')">撤回</button>';
+      h+='</div></div>';
+    }
+  }else h+='<div class="convSec">暂无提案</div>';
+  h+='<div class="convSec">借道关系</div><div>';
+  if(DIP_PASS.in.length)for(const pid of DIP_PASS.in)h+='<span class="pbtn">🕊 '+esc((PLAYERS[pid]||{}).name||pid)+' 允许我借道</span> ';
+  if(DIP_PASS.out.length)for(const pid of DIP_PASS.out)h+='<button class="pbtn" onclick="dipRevoke(\''+pid+'\')">撤销给 '+esc((PLAYERS[pid]||{}).name||pid)+' 的借道</button> ';
+  if(!DIP_PASS.in.length&&!DIP_PASS.out.length)h+='<span class="dim">无。行军不能穿越无许可的他人领地（无主地自由通行，海上任意通行）</span>';
+  h+='</div>';
+  h+='<div class="convSec">发起新提案</div>';
+  h+='<div>对象 <select id="dipTo">';
+  for(const pid in PLAYERS){
+    if(pid===String(MY_PID)||PLAYERS[pid].is_spectator||PLAYERS[pid].alive===false)continue;
+    h+='<option value="'+pid+'">'+esc(PLAYERS[pid].name||pid)+'</option>';
+  }
+  h+='</select> <select id="dipType" onchange="DIP_TYPE=this.value;renderDipArea()">';
+  h+='<option value="trade"'+(DIP_TYPE==="trade"?" selected":"")+'>交易</option>';
+  h+='<option value="gift"'+(DIP_TYPE==="gift"?" selected":"")+'>赠送</option>';
+  h+='<option value="passage"'+(DIP_TYPE==="passage"?" selected":"")+'>借道请求</option>';
+  h+='</select></div>';
+  if(DIP_TYPE!=="passage"){
+    h+='<div class="dim" style="margin-top:4px">我方付出（资金 / 军队+来源#+送入对方地块# / 转让地块#）</div>';
+    h+='<div><input id="giveMoney" type="number" min="0" placeholder="资金元" style="width:80px">'
+      +'<input id="giveTroops" type="number" min="0" placeholder="军队数" style="width:70px"></div>';
+    h+='<div><input id="giveSrc" class="dipR" type="number" placeholder="部队来源#" style="width:80px">'
+      +'<input id="giveDst" class="dipR" type="number" placeholder="送入对方地块#" style="width:90px">'
+      +'<input id="giveRegion" class="dipR" type="number" placeholder="转让地块#" style="width:80px"></div>';
+    if(DIP_TYPE==="trade"){
+      h+='<div class="dim" style="margin-top:4px">我方要求（对方付出）</div>';
+      h+='<div><input id="wantMoney" type="number" min="0" placeholder="资金元" style="width:80px">'
+        +'<input id="wantTroops" type="number" min="0" placeholder="军队数" style="width:70px"></div>';
+      h+='<div><input id="wantSrc" class="dipR" type="number" placeholder="部队来源#" style="width:80px">'
+        +'<input id="wantDst" class="dipR" type="number" placeholder="送入我方地块#" style="width:90px">'
+        +'<input id="wantRegion" class="dipR" type="number" placeholder="转让地块#" style="width:80px"></div>';
+    }
+  }
+  h+='<div style="margin-top:6px"><input id="dipNote" maxlength="100" placeholder="留言（可选）" style="width:150px">'
+    +'<button class="pbtn" onclick="dipSend()">发送提案</button></div>';
+  h+='<div class="dim" style="margin-top:4px">💡 先点地块编号输入框再点地图可自动填入。联合出兵无需提案：与盟友同时出兵同一目标即可；集资建设施 = 赠送资金给对方。</div>';
+  setHTMLIfChanged(el,h);
+}
+function dipNum(id){const el=document.getElementById(id);const v=el?parseInt(el.value):0;return isNaN(v)||v<0?0:v}
+function dipRid(id){const el=document.getElementById(id);if(!el||el.value==="")return null;const v=parseInt(el.value);return isNaN(v)?null:v}
+function dipSend(){
+  const toEl=document.getElementById("dipTo");
+  if(!toEl||!toEl.value){toast("没有可提案的玩家");return}
+  const t=DIP_TYPE,gv={},wt={};
+  if(t!=="passage"){
+    gv.money=dipNum("giveMoney");gv.troops=dipNum("giveTroops");
+    gv.src=dipRid("giveSrc");gv.dst=dipRid("giveDst");gv.region=dipRid("giveRegion");
+    if(t==="trade"){
+      wt.money=dipNum("wantMoney");wt.troops=dipNum("wantTroops");
+      wt.src=dipRid("wantSrc");wt.dst=dipRid("wantDst");wt.region=dipRid("wantRegion");
+    }
+  }
+  const note=(document.getElementById("dipNote").value||"").trim();
+  socket.emit("dip_propose",{room_id:ROOM_ID,player_id:MY_PID,to_pid:toEl.value,ptype:t,give:gv,want:wt,note});
+}
+function dipResp(id,ok){socket.emit("dip_respond",{room_id:ROOM_ID,player_id:MY_PID,prop_id:id,accept:ok})}
+function dipCancel(id){socket.emit("dip_cancel",{room_id:ROOM_ID,player_id:MY_PID,prop_id:id})}
+function dipRevoke(pid){socket.emit("dip_revoke",{room_id:ROOM_ID,player_id:MY_PID,target:pid})}
+function quickPassage(pid){
+  socket.emit("dip_propose",{room_id:ROOM_ID,player_id:MY_PID,to_pid:String(pid),ptype:"passage",give:{},want:{},note:"请求借道"});
+}
+socket.on("dip_view",d=>{
+  DIP_PROPS=d.proposals||[];
+  DIP_PASS={in:d.passage_in||[],out:d.passage_out||[]};
+  renderDipArea();
+});
+function openDipForm(pref){
+  document.getElementById("chatBody").classList.add("open");
+  DIP_TYPE=pref.type||"trade";
+  chatTab("dipx");
+  const fill=(id,v)=>{if(v!=null)setTimeout(()=>{const e=document.getElementById(id);if(e)e.value=v},50)};
+  if(pref.to!=null)fill("dipTo",String(pref.to));
+  fill("giveRegion",pref.giveRegion);fill("giveSrc",pref.giveSrc);
+  fill("wantRegion",pref.wantRegion);
 }
 function dipUnread(){return CONVS.reduce((n,c)=>n+(c.unread||0),0)}
 function convName(c){
@@ -1774,6 +1888,12 @@ function onMapClick(x,y,button){
     return;
   }
   SEL_ARMY=0;
+  // 外交表单：地块编号输入框聚焦时，点地图直接填入
+  const af=document.activeElement;
+  if(af&&af.classList&&af.classList.contains("dipR")){
+    af.value=(af.value===""+i)?"":i;   // 重复点击同一块=清除
+    return;
+  }
   const lon=normLon((x-ox)/scale/W*360-180);
   const ym=VTOP-((y-oy)/scale)/PPR;
   const lat=(2*Math.atan(Math.exp(ym))-Math.PI/2)*180/Math.PI;
@@ -1868,7 +1988,7 @@ function renderPanel(){
   const myPick=MY_PICK===SEL;
   const spec=PLAYERS[MY_PID]&&PLAYERS[MY_PID].is_spectator;
   let h='<button class="close" onclick="closePanel()">✕</button>';
-  h+="<h3>"+esc(rg.n)+"</h3>";
+  h+="<h3>"+esc(rg.n)+' <span class="dim">#'+SEL+"</span></h3>";
   h+='<div class="dim">'+esc(rg.c)+" · ≈"+fmt(rg.a)+' km²</div>';
   if(picking){
     h+='<div>初始人口 '+fmt(rg.a*2)+' · 预计启动资金 '+fmt(startMoney(rg.a))+' 元</div>';
@@ -1958,6 +2078,7 @@ function renderPanel(){
         +(mineR.public_mil?"🔒 隐藏该地军情（雾）":"👁 公开该地驻军情报")+'</button>'
         +'<span class="dim" style="margin-left:6px">当前：'+(mineR.public_mil?"公开":"雾")+'</span></div>';
     }
+    h+='<div style="margin-top:4px"><button class="ghost" onclick="openDipForm({type:\'trade\',giveRegion:'+SEL+',giveSrc:'+SEL+'})">📜 提案（出此地 / 此地驻军）</button></div>';
     if(MOVE_MODE&&MOVE_MODE.from===SEL){
       h+='<div style="color:#8c3b2e">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>';
     }
@@ -1969,6 +2090,8 @@ function renderPanel(){
     h+='<div class="dim">须与你的领土相邻或有己方驻军</div>';
   }else if(opid!==MY_PID){
     h+='<div class="dim">他人地块：从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
+    h+='<div style="margin-top:4px"><button onclick="openDipForm({type:\'trade\',wantRegion:'+SEL+',to:\''+opid+'\'})">📜 提案（求购此地）</button>'
+      +'<button class="ghost" onclick="quickPassage(\''+opid+'\')">🕊 请求借道</button></div>';
   }
   setHTMLIfChanged(p,h);p.style.display="block";
 }
