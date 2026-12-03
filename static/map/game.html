@@ -50,6 +50,8 @@ background:#4a5c44;color:#f4f1e8;border:none;border-radius:4px}
 background:rgba(60,52,40,.92);color:#f7f3e8;padding:7px 20px;border-radius:3px;font-size:14px;letter-spacing:1px;max-width:86vw;text-align:center}
 #conflictBanner{position:fixed;top:100px;left:50%;transform:translateX(-50%);z-index:18;display:none;
 background:rgba(150,40,28,.95);color:#fff;padding:8px 20px;border-radius:4px;font-size:13.5px;max-width:88vw;text-align:center;line-height:1.6}
+#peaceBanner{position:fixed;top:100px;left:50%;transform:translateX(-50%);z-index:18;display:none;
+background:rgba(38,70,110,.92);color:#eaf2ff;padding:8px 20px;border-radius:4px;font-size:13.5px;max-width:88vw;text-align:center;line-height:1.6}
 /* ---- 操作面板（桌面右侧 / 手机底部卡） ---- */
 #panel{position:fixed;right:14px;top:70px;width:290px;max-height:calc(100vh - 180px);overflow-y:auto;display:none;
 background:rgba(250,249,244,.97);border:1px solid #b5b0a4;border-radius:4px;z-index:15;padding:12px 14px;
@@ -141,6 +143,7 @@ background:#faf9f4;border-radius:8px;padding:22px 26px;box-shadow:0 8px 40px rgb
 
 <div id="banner"></div>
 <div id="conflictBanner"></div>
+<div id="peaceBanner"></div>
 <div id="panel"></div>
 <div id="chatBox">
   <div id="chatHead">💬 外交频道（点此展开/收起）</div>
@@ -264,6 +267,7 @@ let PHASE="loading", WORLD={}, PLAYERS={}, COLORS={}, MY=null, ARMIES=[], BATTLE
 let SEL=-1, SEL_ARMY=0, MOVE_MODE=null, MY_PICK=-1;
 let PICKS={}, CONFLICTS=[], HOST_ID="";
 let PAUSED=false;   // 全员投票暂停（规则 10）
+let PEACE_UNTIL=0;  // 开局保护期截止时间戳（ms），0=无保护期
 let ISLAND_OPEN=true;
 let INTEL={};   // i -> {info, ts}（他人地块模糊情报缓存）
 let SUMMARY=null; // 终局结算 {winner, elim:[{pid,name,land}], alive:[{pid,name,land}]}
@@ -287,9 +291,11 @@ socket.on("mm_state",d=>{
     COLORS=d.my.colors||COLORS;
     PHASE=d.my.phase;
     PAUSED=!!d.my.paused;
+    if(d.my.peace_left!==undefined)PEACE_UNTIL=Date.now()+d.my.peace_left*1000;
     if(d.my.me)MY_PICK=d.my.me.picked;
   }
   if(d.picks)applyPicks(d.picks);
+  renderPeace();
   renderIsland();refreshTip();renderPanel();
   if(PHASE==="picking")showBanner("选地阶段：点击地图选择出生地 · 一人一块");
   if(PHASE!=="playing")focusedOnPlay=false;
@@ -311,6 +317,8 @@ socket.on("mm_delta",d=>{
   if(d.battles)BATTLES=d.battles;
   if(d.phase)PHASE=d.phase;
   if(d.paused!==undefined)PAUSED=!!d.paused;
+  if(d.peace_left!==undefined)PEACE_UNTIL=Date.now()+d.peace_left*1000;
+  renderPeace();
   if(d.paused)showBanner("⏸ 游戏已暂停（全员投票）");
   if(d.phase==="finished")showBanner(d.winner?("游戏结束 · 胜者："+((PLAYERS[d.winner]||{}).name||"?")):"游戏结束");
   renderIsland();refreshTip();renderPanel();schedule();
@@ -512,6 +520,19 @@ function showConflict(msg){
   b.textContent=msg;b.style.display="block";
 }
 function hideConflict(){document.getElementById("conflictBanner").style.display="none"}
+// ---- 开局保护期倒计时横幅（反速攻） ----
+function renderPeace(){
+  const b=document.getElementById("peaceBanner");
+  const left=Math.max(0,Math.ceil((PEACE_UNTIL-Date.now())/1000));
+  if(PHASE==="playing"&&left>0){
+    const m=Math.floor(left/60),s=left%60;
+    b.textContent="🕊 开局保护期 "+m+":"+(s<10?"0":"")+s+" —— 禁止攻击玩家领地（可殖民无主地、征兵、建设）";
+    b.style.display="block";
+  }else{
+    b.style.display="none";
+  }
+}
+setInterval(renderPeace,1000);
 // 桌面：鼠标移出灵动岛收起
 islandEl.addEventListener("mouseleave",()=>{if(!IS_TOUCH)closeIsland()});
 islandEl.addEventListener("mouseenter",()=>{if(!IS_TOUCH&&!ISLAND_OPEN)openIsland()});

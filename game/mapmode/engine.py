@@ -25,6 +25,8 @@ UPKEEP_SOLDIER = 1 / 300         # 兵耗 元/兵/秒
 UPKEEP_SOLDIER_CAMP = 1 / 600    # 营地减半
 MAX_RECRUIT_PCT = 0.2            # 单块地征兵上限 = 人口 × 20%
 WAR_LOOT_PCT = 0.2               # 战利品 = 开战前对方军队 × 1/5
+PEACE_SECONDS = 300              # 开局保护期：300 秒内禁止向他人有主地块出兵（反速攻）
+MILITIA_PCT = 0.05               # 民兵：守军为 0 时守方等效兵力 = 人口 × 5%（杜绝兵不血刃）
 
 # 建筑（名称/各等级花费/建造秒数(已减半)/效果）
 BUILDINGS = {
@@ -132,6 +134,7 @@ class MapGame:
         self._watch_memo = {}   # pid -> (gen, 视野集合) 缓存
         self.paused = False     # 投票暂停（S5）
         self.pause_votes = set()
+        self.sec = 0.0          # 对局已进行秒数（暂停时冻结），用于开局保护期
 
     # ---------- 选地 ----------
     def pick(self, pid, region_i):
@@ -266,6 +269,16 @@ class MapGame:
     # ---------- 内部工具 ----------
     def _player_regions(self, pid):
         return [i for i, r in self.regions.items() if r['owner'] == pid]
+
+    def _is_enemy_target(self, r, pid):
+        """该地块是否属于敌方目标：有主且非本人，或无主但有他人驻军"""
+        if r['owner'] is not None:
+            return r['owner'] != pid
+        return r['troops'] > 0 and r['garrison'] != pid
+
+    def _peace_left(self):
+        """开局保护期剩余秒数（0 = 已结束）"""
+        return max(0, int(PEACE_SECONDS - self.sec)) if self.phase == 'playing' else 0
 
     def _lab_level(self, pid):
         lvl = 0
@@ -429,6 +442,10 @@ class MapGame:
                 return False, '兵力数量无效'
             if not mdata.exists(to_i):
                 return False, '目的地不存在'
+            # 开局保护期：禁止攻击他人有主地块 / 有他人驻军的土地（打无主空地不受限）
+            dst = self.regions.get(to_i)
+            if self.sec < PEACE_SECONDS and dst and self._is_enemy_target(dst, pid):
+                return False, '开局保护期（剩 %d 秒），禁止攻击玩家' % int(PEACE_SECONDS - self.sec)
             # 寻路：先陆路 BFS；不可达则跨海直航（出发地须有己方港口，公海任意通行）
             path = mdata.find_path(from_i, to_i)
             if path:
@@ -457,6 +474,7 @@ class MapGame:
                 return None
             if self.phase == 'finished' or self.paused:
                 return None  # 暂停时 tick 冻结
+            self.sec += dt  # 对局计时（保护期用），暂停自然冻结
             dirty_regions = set()
             dirty_players = set()
             # 收拢 tick 外直接操作（殖民/出兵）标记的地块，随本秒增量广播
@@ -527,7 +545,8 @@ class MapGame:
                 if p.alive and p.picked is not None and not any(
                         r['owner'] == pid for r in self.regions.values()) \
                         and not any(a['pid'] == pid for a in self.armies) \
-                        and not any(b['atk_pid'] == pid for b in self.battles.values()):
+                        and not any(pid in b.get('atk', {}) or b.get('def_pid') == pid
+                                    for b in self.battles.values()):
                     p.alive = False
                     self.elim_order.append(pid)
                     dirty_players.add(pid)
@@ -575,6 +594,7 @@ class MapGame:
                 'gen': self._gen,
                 'paused': self.paused,
                 'pause_votes': list(self.pause_votes),
+                'sec': self.sec,
             }
 
     @classmethod
@@ -592,10 +612,19 @@ class MapGame:
         g.regions = {int(i): dict(r) for i, r in snap.get('regions', {}).items()}
         g.armies = [dict(a) for a in snap.get('armies', [])]
         # 战场 key：数字 → int（地块战），其余保留字符串（海战）
+        # 兼容旧格式（单攻方 atk_pid/atk_troops/atk_t0）→ 新多攻方 atk dict
         g.battles = {}
         for k, b in snap.get('battles', {}).items():
             key = int(k) if str(k).isdigit() else str(k)
-            g.battles[key] = dict(b)
+            b = dict(b)
+            if 'atk' not in b and 'atk_pid' in b:
+                b['atk'] = {b['atk_pid']: {
+                    'troops': b.get('atk_troops', 0), 't0': b.get('atk_t0', b.get('atk_troops', 0)),
+                    'path': None, 'legs': None,   # 旧快照无返程路径：残兵无法返程，就地消失（可接受）
+                }}
+            if 'def_real' not in b:
+                b['def_real'] = b.get('def_troops', 0)
+            g.battles[key] = b
         g.pending_regions = set(int(i) for i in snap.get('pending_regions', []))
         g.next_army_id = snap.get('next_army_id', 1)
         g.winner = snap.get('winner')
@@ -603,6 +632,7 @@ class MapGame:
         g._gen = snap.get('gen', 0)
         g.paused = bool(snap.get('paused'))
         g.pause_votes = set(snap.get('pause_votes', []))
+        g.sec = float(snap.get('sec', 0.0))
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -663,10 +693,14 @@ class MapGame:
                 self.armies.remove(a)
                 self.armies.remove(b)
                 self.battles[key] = {
-                    'atk_pid': a['pid'], 'atk_troops': a['troops'], 'atk_t0': a['troops'],
+                    'atk': {a['pid']: {
+                        'troops': a['troops'], 't0': a['troops'],
+                        'path': a['path'], 'legs': a['legs'], 'army': a,
+                    }},
                     'def_pid': b['pid'], 'def_troops': b['troops'], 'def_t0': b['troops'],
+                    'def_real': b['troops'],
                     'sea': True, 'lon': (lon1 + lon2) / 2, 'lat': (lat1 + lat2) / 2,
-                    'atk_army': a, 'def_army': b,
+                    'def_army': b,
                 }
                 return  # 本 tick 只触发一场，避免索引错乱
 
@@ -700,19 +734,30 @@ class MapGame:
         self._start_battle(i, army)
 
     def _start_battle(self, i, army):
+        """开战：多进攻方结构（各自记账，杜绝第三方部队被吞）。
+        守军为 0 时由民兵参战（等效兵力 = 人口 × MILITIA_PCT，纯民兵战无战利品）"""
         b = self.battles.get(i)
         if b:
-            # 已有战场：并入进攻方（第三方抵达他人的战场时暂时也算进攻方，简化）
-            if b['atk_pid'] != army['pid']:
-                b['atk_pid'] = b['atk_pid']
-            b['atk_troops'] += army['troops']
-            b['atk_t0'] += army['troops']
+            a = b['atk'].get(army['pid'])
+            if a:
+                a['troops'] += army['troops']
+                a['t0'] += army['troops']
+            else:
+                b['atk'][army['pid']] = {
+                    'troops': army['troops'], 't0': army['troops'],
+                    'path': army['path'], 'legs': army['legs'],
+                }
             return
         r = self.regions[i]
+        mil = int(r['pop'] * MILITIA_PCT) if r['troops'] <= 0 else 0
         self.battles[i] = {
-            'atk_pid': army['pid'], 'atk_troops': army['troops'],
-            'atk_t0': army['troops'], 'def_pid': r['garrison'], 'def_troops': r['troops'],
-            'def_t0': r['troops'],
+            'atk': {army['pid']: {
+                'troops': army['troops'], 't0': army['troops'],
+                'path': army['path'], 'legs': army['legs'],
+            }},
+            'def_pid': r['garrison'],
+            'def_troops': r['troops'] + mil, 'def_t0': r['troops'] + mil,
+            'def_real': r['troops'],   # 真实军队（民兵不产生战利品）
         }
         # 守军离开驻军状态，锁定在战斗中
         r['troops'] = 0
@@ -721,35 +766,62 @@ class MapGame:
         """按比例损耗（P1/P3 已定稿：防御减伤型）：
         每秒损失 = max(对方当前有效兵力, 开战前对方兵力) × K ÷ (1 + 己方防御加成)
         有效兵力 = 兵力 × (1 + 研究院战斗力加成)
-        开战前兵力×K 作为线性下限：保证均势约 1/K ≈ 67 秒分胜负，避免指数衰减僵局"""
+        开战前兵力×K 作为线性下限：保证均势约 1/K ≈ 67 秒分胜负，避免指数衰减僵局
+        多进攻方：守方火力按各攻方兵力占比分摊，攻方火力合并输出"""
         b = self.battles[i]
-        atk, dfn = self.players.get(b['atk_pid']), self.players.get(b['def_pid'])
+        dfn = self.players.get(b['def_pid'])
         r = self.regions.get(i, {})
         def_bonus = FORT_DEF_BONUS[r['b'].get('fort', 0) - 1] if r.get('b', {}).get('fort') else 0.0
-        atk_pow = b['atk_troops'] * (1 + (self._combat_bonus(b['atk_pid']) if atk else 0))
+        atk_total = sum(a['troops'] for a in b['atk'].values())
+        atk_t0_total = sum(a['t0'] for a in b['atk'].values())
+        atk_pow = 0.0
+        for pid, a in b['atk'].items():
+            p = self.players.get(pid)
+            atk_pow += a['troops'] * (1 + (self._combat_bonus(pid) if p else 0))
         def_pow = b['def_troops'] * (1 + (self._combat_bonus(b['def_pid']) if dfn else 0))
-        b['atk_troops'] = max(0.0, b['atk_troops'] - max(def_pow, b['def_t0']) * BATTLE_K * dt)
-        b['def_troops'] = max(0.0, b['def_troops'] - max(atk_pow, b['atk_t0']) * BATTLE_K / (1 + def_bonus) * dt)
-
-        if b['def_troops'] <= 0 or b['atk_troops'] <= 0:
+        b['def_troops'] = max(0.0, b['def_troops'] - max(atk_pow, atk_t0_total) * BATTLE_K / (1 + def_bonus) * dt)
+        for a in b['atk'].values():
+            if atk_total <= 0:
+                break
+            share = a['troops'] / atk_total   # 守方火力按兵力占比分摊
+            a['troops'] = max(0.0, a['troops'] - max(def_pow, b['def_t0']) * BATTLE_K * share * dt)
+        if b['def_troops'] <= 0 or atk_total <= 0:
             self._end_battle(i, b)
+
+    def _retreat_army(self, pid, troops, path, legs):
+        """残兵原路返程（多攻方混战未获占领者）；旧快照战场无路径时残兵就地消失"""
+        if troops <= 0 or not path or not legs:
+            return
+        self.armies.append({
+            'id': self.next_army_id, 'pid': pid, 'troops': troops,
+            'path': list(reversed(path)), 'legs': [dict(l) for l in reversed(legs)],
+            'pos_km': 0.0, 'total_km': sum(l['km'] for l in legs),
+        })
+        self.next_army_id += 1
 
     def _end_battle(self, i, b):
         del self.battles[i]
-        # ---- 海战：无占地奖励，胜者军队携残兵继续航行 ----
+        atk_alive = {pid: a for pid, a in b['atk'].items() if a['troops'] > 0}
+        # ---- 海战：无占地奖励，胜者残兵继续原航程 ----
         if b.get('sea'):
-            if b['atk_troops'] <= 0 and b['def_troops'] <= 0:
+            if not atk_alive and b['def_troops'] <= 0:
                 return  # 两败俱伤
             winner_atk = b['def_troops'] <= 0
-            wp = b['atk_pid'] if winner_atk else b['def_pid']
-            lp = b['def_pid'] if winner_atk else b['atk_pid']
-            loot = (b['def_t0'] if winner_atk else b['atk_t0']) * WAR_LOOT_PCT
+            if winner_atk:
+                wp = max(atk_alive, key=lambda p: atk_alive[p]['troops'])
+                lp = b['def_pid']
+                loot = (b.get('def_real') or b['def_t0']) * WAR_LOOT_PCT
+                src = atk_alive[wp].get('army') or {}
+            else:
+                wp = b['def_pid']
+                lp = max(b['atk'], key=lambda p: b['atk'][p]['t0'])
+                loot = sum(a['t0'] for a in b['atk'].values()) * WAR_LOOT_PCT
+                src = b.get('def_army') or {}
             w = self.players.get(wp)
-            if w:
+            if w and lp:
                 w.money += loot
-            src = b['atk_army'] if winner_atk else b['def_army']
-            remain = b['atk_troops'] if winner_atk else b['def_troops']
-            if remain > 0:
+            remain = atk_alive[wp]['troops'] if winner_atk else b['def_troops']
+            if remain > 0 and src:
                 nav = dict(src)
                 nav['troops'] = remain
                 self.armies.append(nav)   # 胜者残兵继续原航程
@@ -757,17 +829,26 @@ class MapGame:
         r = self.regions.get(i)
         if not r:
             return
-        # 战利品：开战前对方军队 × 1/5
-        if b['atk_troops'] <= 0 and b['def_troops'] <= 0:
-            winner = None
-        elif b['def_troops'] <= 0:
+        # ---- 地块战：守方归零 → 最强攻方占领；攻方全灭 → 守方守住 ----
+        if b['def_troops'] <= 0 and atk_alive:
             winner = 'atk'
-        else:
+            winner_pid = max(atk_alive, key=lambda p: atk_alive[p]['troops'])
+        elif not atk_alive and b['def_troops'] > 0:
             winner = 'def'
-        wp = b['atk_pid'] if winner == 'atk' else (b['def_pid'] if winner == 'def' else None)
-        lp = b['def_pid'] if winner == 'atk' else (b['atk_pid'] if winner == 'def' else None)
+        elif not atk_alive and b['def_troops'] <= 0:
+            winner = None
+        else:
+            return  # 双方均有存活：理论不出现（归零即结算），保险不处理
+        # 战利品：开战前对方真实军队 × 1/5（民兵不计战利品）
+        wp = lp = None
+        loot = 0.0
+        if winner == 'atk':
+            wp, lp = winner_pid, b['def_pid']
+            loot = (b.get('def_real') or 0) * WAR_LOOT_PCT
+        elif winner == 'def':
+            wp, lp = b['def_pid'], max(b['atk'], key=lambda p: b['atk'][p]['t0'])
+            loot = sum(a['t0'] for a in b['atk'].values()) * WAR_LOOT_PCT
         if wp and lp:
-            loot = (b['def_t0'] if winner == 'atk' else b['atk_t0']) * WAR_LOOT_PCT
             w = self.players.get(wp)
             if w:
                 w.money += loot
@@ -775,17 +856,21 @@ class MapGame:
             if r['owner'] is None:
                 # 无主地战斗胜利：只获驻军权，不占领
                 r['garrison'] = wp
-                r['troops'] = b['atk_troops']
+                r['troops'] = atk_alive[wp]['troops']
             else:
                 # 进攻方继承地块（保留设施与人口），攻占得来不能征兵
                 r['owner'] = wp
                 r['garrison'] = wp
-                r['troops'] = b['atk_troops']
+                r['troops'] = atk_alive[wp]['troops']
                 r['conquest'] = True
                 r['recruited'] = 0.0
+            # 未获占领的其余攻方残兵原路返程
+            for pid, a in atk_alive.items():
+                if pid != wp:
+                    self._retreat_army(pid, a['troops'], a.get('path'), a.get('legs'))
         elif winner == 'def':
-            # 守方守住：地块归属不变
-            r['troops'] = b['def_troops']
+            # 守方守住：地块归属不变；纯民兵防守时民兵战后耗尽（不变成正规军）
+            r['troops'] = b['def_troops'] if b.get('def_real', 0) > 0 else 0
         else:
             # 两败俱伤
             r['troops'] = 0
@@ -863,6 +948,7 @@ class MapGame:
                 'me': {'pid': pid,
                        'money': int(p.money) if p else 0,
                        'picked': p.picked if p else None},
+                'peace_left': self._peace_left(),
                 'colors': {q.pid: q.color for q in self.players.values()},
                 'colonize_price': LAB_COLONIZE_PRICE[self._lab_level(pid)],
                 'mine': mine,
@@ -925,7 +1011,8 @@ class MapGame:
                     owners[i] = [None, r['garrison']]
                 else:
                     owners[i] = None
-            if not owners and self.phase != 'finished' \
+            # 保护期内每秒必推（客户端倒计时需要）；其余情况无变更则跳过
+            if not owners and self._peace_left() <= 0 and self.phase != 'finished' \
                     and not any(not p.alive for p in self.players.values()):
                 return None
             return {
@@ -937,6 +1024,7 @@ class MapGame:
                 'phase': self.phase,
                 'paused': self.paused,
                 'winner': self.winner,
+                'peace_left': self._peace_left(),
             }
 
     def _armies_view(self, pid=None):
@@ -961,7 +1049,7 @@ class MapGame:
         out = {}
         watch = self._watch_set(pid) if pid is not None else None
         for i, b in self.battles.items():
-            if pid is None or pid in (b['atk_pid'], b['def_pid']):
+            if pid is None or pid in b.get('atk', {}) or pid == b.get('def_pid'):
                 out[i] = self._battle_view(b)
             elif not b.get('sea'):
                 try:
@@ -979,8 +1067,17 @@ class MapGame:
                 'public_mil': r.get('public_mil', False)}
 
     def _battle_view(self, b):
-        v = {'atk_pid': b['atk_pid'], 'atk_troops': int(b['atk_troops']),
-             'def_pid': b['def_pid'], 'def_troops': int(b['def_troops'])}
+        """主攻方字段兼容旧前端（atk_pid/atk_troops = 残兵最多者），另附 atk_all 全列"""
+        atk = b.get('atk') or {}
+        if atk:
+            wp = max(atk, key=lambda p: atk[p]['troops'])
+            atk_pid, atk_troops = wp, int(atk[wp]['troops'])
+            atk_all = [{'pid': p, 'troops': int(a['troops'])} for p, a in atk.items()]
+        else:
+            atk_pid, atk_troops, atk_all = b.get('def_pid'), 0, []
+        v = {'atk_pid': atk_pid, 'atk_troops': atk_troops,
+             'def_pid': b.get('def_pid'), 'def_troops': int(b.get('def_troops', 0)),
+             'atk_all': atk_all}
         if b.get('sea'):
             v['sea'] = True
             v['lon'] = b['lon']
