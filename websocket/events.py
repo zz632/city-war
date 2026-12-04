@@ -777,7 +777,12 @@ def _register():
                      'basing': '🎖 %s 授予 %s 驻军权（地块#%s）'
                                % (_pname(prop['from']), _pname(prop['to']), prop['give'].get('region')),
                      'guarantee': '🛡 %s 获得 %s 的安全保证（遭宣战时自动参战）'
-                                  % (_pname(prop['from']), _pname(prop['to']))}
+                                  % (_pname(prop['from']), _pname(prop['to'])),
+                     'armlimit': '🎖 %s 与 %s 缔结军备限制条约（双方总兵力 ≤%d）'
+                                 % (_pname(prop['from']), _pname(prop['to']), prop['want']['troops']),
+                     'arbitrate': '⚖ %s 受理仲裁：%s 与 %s 的地块#%s 争议'
+                                  % (_pname(prop['to']), _pname(prop['from']),
+                                     _pname(prop['target']), prop['give'].get('region'))}
             _emit('toast_msg', {'message': label[prop['type']]}, room=room.id)
         if prop['type'] == 'tribute' and res.get('action') == 'accepted':
             _emit('toast_msg', {'message': '岁币协议生效：%s 每秒向 %s 支付 %d 元'
@@ -946,6 +951,24 @@ def _register():
             _emit('mm_error', {'message': res}, room=request.sid)
             return
         _dip_push_view(room.id, game, [player_id, res['hirer'], res['orig']])
+
+    @socketio.on('dip_arbitrate_verdict')
+    def on_dip_arbitrate_verdict(data):
+        """仲裁人裁决争议地块归属（有约束力，自动执行移交）"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.arbitrate_verdict(player_id, data.get('prop_id'), data.get('winner'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        push = [player_id, res['winner'], res['loser']]
+        _dip_push_view(room.id, game, push)
+        for pid2 in set(push):
+            sid = _dip_sid(pid2)
+            if sid:
+                socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False),
+                              room=sid)
 
     @socketio.on('dip_base_march')
     def on_dip_base_march(data):

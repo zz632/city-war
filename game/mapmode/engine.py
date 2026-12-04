@@ -167,6 +167,8 @@ class MapGame:
         self.secret_treaties = set()  # {(kind,(a,b))}：秘密缔约标记（不公开广播，仅双方可见）
         # ---- 条约 VI（规则 20：违约金条款） ----
         self.penalties = {}     # (kind,(a,b)) -> {pid: amt}：违约金（撕毁/背叛时自动赔付对方）
+        # ---- 条约 VII（规则 21：军备限制/国际仲裁） ----
+        self.armlimits = {}     # (a,b) 有序对 -> cap：军备限制（双方总兵力上限，自动拦截征兵）
         self.dip_log = []       # 引擎侧外交事件广播队列（随 mm_delta 推送）
 
     # ---------- 选地 ----------
@@ -337,6 +339,18 @@ class MapGame:
                     m += ECON_UNION_INCOME_BONUS
         return m
 
+    def _total_troops(self, pid):
+        """总兵力 = 名下各地块驻军 + 在途/驻扎军队"""
+        sp = str(pid)
+        n = sum(r['troops'] for r in self.regions.values() if r['garrison'] == sp)
+        n += sum(a['troops'] for a in self.armies if str(a['pid']) == sp)
+        return int(n)
+
+    def _armlimit_cap(self, pid):
+        """pid 受约束的最小军备上限（与多国缔约取最严者；无条约返回 None）"""
+        caps = [cap for pr, cap in self.armlimits.items() if str(pid) in pr]
+        return min(caps) if caps else None
+
     def _combat_bonus(self, pid):
         """研究院战斗力加成；技术共享条约下取双方最高研究院等级（科技援助）"""
         bonus = LAB_COMBAT_BONUS[self._lab_level(pid)]
@@ -400,6 +414,9 @@ class MapGame:
                 return False, '攻占得来的地块不能征兵'
             if int(region_i) in self.dmz:
                 return False, '非军事区内禁止征兵'
+            cap = self._armlimit_cap(pid)
+            if cap is not None and self._total_troops(pid) + count > cap:
+                return False, '军备限制条约：总兵力上限 %d（当前 %d）' % (cap, self._total_troops(pid))
             count = int(count)
             if count <= 0:
                 return False, '数量无效'
@@ -846,6 +863,7 @@ class MapGame:
                 'secret_treaties': [[k, list(pr)] for (k, pr) in self.secret_treaties],
                 'penalties': [{'kind': k, 'pair': list(pr), 'amts': {str(p): a for p, a in v.items()}}
                               for (k, pr), v in self.penalties.items()],
+                'armlimits': [[list(k), v] for k, v in self.armlimits.items()],
             }
 
     @classmethod
@@ -910,6 +928,9 @@ class MapGame:
         g.penalties = {(str(e['kind']), tuple(sorted((str(e['pair'][0]), str(e['pair'][1]))))):
                        {str(p): float(a) for p, a in e['amts'].items()}
                        for e in snap.get('penalties', [])}
+        g.armlimits = {tuple(sorted((str(a), str(b)))): int(cap)
+                       for ab, cap in snap.get('armlimits', [])
+                       for a, b in [ab]}
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -1454,8 +1475,10 @@ class MapGame:
                 return False, '对方不存在或已出局'
             TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
                      'ultimatum', 'lease', 'loan', 'intel', 'defpact', 'merc', 'sanction',
-                     'econunion', 'techshare', 'dmz', 'basing', 'guarantee')
-            SECRETABLE = ('alliance', 'nap', 'defpact', 'econunion', 'techshare', 'guarantee')
+                     'econunion', 'techshare', 'dmz', 'basing', 'guarantee',
+                     'armlimit', 'arbitrate')
+            SECRETABLE = ('alliance', 'nap', 'defpact', 'econunion', 'techshare', 'guarantee',
+                          'armlimit')
             if ptype not in TYPES:
                 return False, '未知提案类型'
             give = self._clean_side(give)
@@ -1564,6 +1587,32 @@ class MapGame:
                     return False, '该地块已有驻军权'
                 if want['money'] < 0 or want['troops'] or want['region'] is not None:
                     return False, '租金只能是资金'
+            elif ptype == 'armlimit':
+                # 军备限制（规则 21.1）：want.troops=双方总兵力上限（自动拦截征兵，可撤销）
+                if want['troops'] <= 0:
+                    return False, '必须约定兵力上限'
+                if give['money'] or give['troops'] or give['region'] is not None \
+                        or want['money'] or want['region'] is not None:
+                    return False, '军备上限只能是兵力数字'
+                if pair in self.wars:
+                    return False, '交战双方不能缔结军备限制'
+                if pair in self.armlimits:
+                    return False, '双方已有军备限制条约'
+            elif ptype == 'arbitrate':
+                # 国际仲裁（规则 21.2）：to=仲裁人（第三方），target=争议对方，give.region=争议地块
+                if give['region'] is None:
+                    return False, '必须指定争议地块'
+                if give['money'] or give['troops'] or give['src'] is not None or give['dst'] is not None \
+                        or want['money'] or want['troops'] or want['region'] is not None:
+                    return False, '仲裁不能附带其他条件'
+                t = self.players.get(str(target))
+                if not t or not t.alive or str(target) in (str(pid), str(to_pid)):
+                    return False, '争议对方无效（不能是双方或仲裁人）'
+                r = self.regions.get(give['region'])
+                if not r or r['owner'] not in (str(pid), str(target)):
+                    return False, '争议地块必须属于发起方或对方'
+                if give['region'] in self.battles:
+                    return False, '该地块交战中，无法仲裁'
             elif ptype == 'tribute':
                 if give['money'] <= 0:
                     return False, '岁币金额必须大于 0'
@@ -1624,7 +1673,7 @@ class MapGame:
                     'term': int(term)}
             if ptype in SECRETABLE and secret:
                 prop['secret'] = True
-            if ptype == 'sanction':
+            if ptype in ('sanction', 'arbitrate'):
                 prop['target'] = str(target)
             if ptype == 'ultimatum':
                 prop['deadline'] = self.sec + prop['term']   # 游戏秒（暂停冻结，防暂停逃通牒）
@@ -1677,6 +1726,20 @@ class MapGame:
                         prop['from']: float(prop['give']['money']),
                         prop['to']: float(prop['want']['money'])}
                 del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'armlimit':
+                pair = tuple(sorted((prop['from'], prop['to'])))
+                self.armlimits[pair] = int(prop['want']['troops'])
+                if prop.get('secret'):
+                    self.secret_treaties.add((prop['type'], pair))
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'arbitrate':
+                # 仲裁人接受 = 受理（提案保留，等待裁决）；拒绝则删除提案
+                r = self.regions.get(prop['give']['region'])
+                if not r or r['owner'] not in (prop['from'], str(prop.get('target'))):
+                    return False, '争议地块已被第三方占领，无法受理'
+                prop['pending'] = True
                 return True, {'action': 'accepted', 'prop': prop}
             if prop['type'] == 'dmz':
                 # 非军事区生效：现有驻军就地解散，限期内双方禁征兵/建堡垒/进驻
@@ -2035,6 +2098,11 @@ class MapGame:
         self.guarantees = {g for g in self.guarantees if sp not in g}
         self.secret_treaties = {(k, pr) for (k, pr) in self.secret_treaties if sp not in pr}
         self.penalties = {k: v for k, v in self.penalties.items() if sp not in k[1]}
+        self.armlimits = {pr: cap for pr, cap in self.armlimits.items() if sp not in pr}
+        # 仲裁案涉三方（发起方/仲裁人/争议对方），任一方出局即撤销
+        self.proposals = {k: v for k, v in self.proposals.items()
+                          if v['from'] != sp and v['to'] != sp
+                          and not (v.get('type') == 'arbitrate' and str(v.get('target')) == sp)}
 
     def drain_dip_log(self):
         """取出引擎侧外交事件广播（events 层调 toast 推全房间）"""
@@ -2143,6 +2211,13 @@ class MapGame:
                                     'mine': int(pen.get(me, 0)),
                                     'theirs': int(pen.get(other, 0))})
             my_pens.sort(key=lambda x: (x['kind'], x['other']))
+            my_arml = []
+            for pr, cap in self.armlimits.items():
+                if me in pr:
+                    other = pr[0] if pr[1] == me else pr[1]
+                    my_arml.append({'other': other, 'cap': int(cap),
+                                    'secret': ('armlimit', tuple(sorted(pr))) in self.secret_treaties})
+            my_arml.sort(key=lambda x: x['other'])
             return {'proposals': props, 'passage_in': pin, 'passage_out': pout,
                     'wars': [b for (a, b) in _named(self.wars)],
                     'allies': _tlist('alliance', self.allies),
@@ -2154,7 +2229,8 @@ class MapGame:
                     'econunions': _tlist('econunion', self.econunions),
                     'techshares': _tlist('techshare', self.techshares),
                     'dmz': my_dmz, 'basing': my_basing, 'parked': my_parked,
-                    'guarantees': my_guar, 'penalties': my_pens}
+                    'guarantees': my_guar, 'penalties': my_pens,
+                    'armlimits': my_arml}
 
     # ---------- 条约：宣战 / 停战 / 撕毁（规则 14） ----------
     @staticmethod
@@ -2205,6 +2281,9 @@ class MapGame:
             for kind in broken:
                 self.secret_treaties.discard((kind, pair))
                 self._pay_penalty(kind, pair, pid)   # 背叛盟约：违约金自动执行
+            if pair in self.armlimits:
+                del self.armlimits[pair]   # 开战即军备限制失效
+                broken.append('armlimit')
             # 对安全保证对象宣战 = 保证作废（保证方不再保护侵略自己的国家）
             for g in list(self.guarantees):
                 if set(g) == {str(pid), str(target)}:
@@ -2291,6 +2370,12 @@ class MapGame:
                 self._pay_penalty(kind, tuple(sorted(key)), pid)
                 return True, {'kind': kind, 'target': str(target)}
             pair = self._tpair(pid, target)
+            if kind == 'armlimit':
+                if pair not in self.armlimits:
+                    return False, '双方没有该条约'
+                del self.armlimits[pair]
+                self.secret_treaties.discard((kind, pair))
+                return True, {'kind': kind, 'target': str(target)}
             coll = {'alliance': self.allies, 'nap': self.naps, 'defpact': self.defpacts,
                     'econunion': self.econunions, 'techshare': self.techshares}.get(kind)
             if coll is None:
@@ -2404,6 +2489,40 @@ class MapGame:
             mc['left'] = 0
             self._merc_recall(int(aid), 0.0, set(), '提前解约')
             return True, mc
+
+    def arbitrate_verdict(self, pid, prop_id, winner):
+        """国际仲裁裁决（规则 21.2）：仲裁人对争议地块作有约束力裁决，自动执行移交"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            prop = self.proposals.get(int(prop_id))
+            if not prop or prop['type'] != 'arbitrate':
+                return False, '仲裁案不存在'
+            if prop['to'] != str(pid):
+                return False, '只有受理的仲裁人可以裁决'
+            tgt = str(prop.get('target'))
+            if str(winner) not in (prop['from'], tgt):
+                return False, '裁决对象只能是争议双方'
+            ri = prop['give']['region']
+            r = self.regions.get(ri)
+            if not r or r['owner'] not in (prop['from'], tgt):
+                return False, '争议地块已被第三方占领，无法裁决'
+            if ri in self.battles:
+                return False, '该地块交战中，无法裁决'
+            loser = prop['from'] if str(winner) == tgt else tgt
+            r['owner'] = str(winner)
+            r['garrison'] = str(winner)
+            r['conquest'] = False
+            r['recruited'] = 0.0
+            self.pending_regions.add(ri)
+            del self.proposals[prop['id']]
+            ar, tr, wr = (self.players.get(prop['from']), self.players.get(tgt),
+                          self.players.get(str(winner)))
+            rn = mdata.get(ri).get('n', ri) if mdata.get(ri) else ri
+            self.dip_log.append('⚖ 仲裁裁决（仲裁人 %s）：%s 与 %s 的争议地块 %s 判归 %s'
+                                % (self.players[pid].name, ar.name if ar else '?',
+                                   tr.name if tr else '?', rn, wr.name if wr else '?'))
+            return True, {'region': ri, 'winner': str(winner), 'loser': loser}
 
     # ---------- 视野迷雾（规则 8） ----------
     def _watch_radius(self, pid):
