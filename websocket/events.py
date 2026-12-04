@@ -893,6 +893,60 @@ def _register():
             return
         _dip_push_view(room.id, game, [player_id])
 
+    @socketio.on('dip_loan_settle')
+    def on_dip_loan_settle(data):
+        """贷款提前终止：action = 'repay'（借款人还清）| 'forgive'（贷款人免除）"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        action = data.get('action')
+        if action == 'repay':
+            ok, res = game.loan_repay(player_id, data.get('lid'))
+        elif action == 'forgive':
+            ok, res = game.loan_forgive(player_id, data.get('lid'))
+        else:
+            ok, res = False, '未知操作'
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        other = res['lender'] if res['borrower'] == str(player_id) else res['borrower']
+        _dip_push_view(room.id, game, [player_id, other])
+        for pid2 in {player_id, other}:
+            sid = _dip_sid(pid2)
+            if sid:
+                socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False),
+                              room=sid)
+
+    @socketio.on('dip_lease_end')
+    def on_dip_lease_end(data):
+        """租借提前终止（双方均可）"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.lease_end(player_id, data.get('region'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        other = res['orig'] if res['lessee'] == str(player_id) else res['lessee']
+        _dip_push_view(room.id, game, [player_id, other])
+        for pid2 in {player_id, other}:
+            sid = _dip_sid(pid2)
+            if sid:
+                socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False),
+                              room=sid)
+
+    @socketio.on('dip_merc_end')
+    def on_dip_merc_end(data):
+        """雇佣兵提前解约（原主/雇主任一方）"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.merc_end(player_id, data.get('aid'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id, res['hirer'], res['orig']])
+
     @socketio.on('dip_base_march')
     def on_dip_base_march(data):
         """驻军权：客军从驻扎地出击"""
