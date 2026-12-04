@@ -27,9 +27,11 @@ MAX_RECRUIT_PCT = 0.2            # 单块地征兵上限 = 人口 × 20%
 WAR_LOOT_PCT = 0.2               # 战利品 = 开战前对方军队 × 1/5
 PEACE_SECONDS = 300              # 开局保护期：300 秒内禁止向他人有主地块出兵（反速攻）
 MILITIA_PCT = 0.05               # 民兵：守军为 0 时守方等效兵力 = 人口 × 5%（杜绝兵不血刃）
-SANCTION_PCT_PER_MEMBER = 0.15   # 联合制裁：每成员削减目标 15% 收入
-SANCTION_PCT_CAP = 0.5           # 联合制裁：收入削减上限 50%
+WAR_LOOT_PCT = 0.5               # 战利品 = 开战前对方军队 × 1/2（平衡修复：原 1/5 使战争净亏，种田必胜）
+WAR_POP_PLUNDER = 2              # 占领掠夺：占领地块时胜者按该地人口 ×2 元索取战争赔款（败方全局资金扣除）
+SANCTION_PCT_CAP = 0.5           # 联合制裁：收入削减上限 50%（削减幅度 = 成员总出资 ÷ 目标每秒收入）
 ECON_UNION_INCOME_BONUS = 0.15   # 经济同盟：每盟友 +15% 收入（真实经济共同体）
+ECON_UNION_CAP = 0.6             # 经济同盟：加成封顶 +60%（防多国抱团滚雪球）
 
 # 建筑（名称/各等级花费/建造秒数(已减半)/效果）
 BUILDINGS = {
@@ -42,7 +44,7 @@ BUILDINGS = {
     'lab':     {'name': '研究院', 'cost': [20000, 30000, 50000],       'time': [90, 120, 150],  'max': 3},
 }
 FARM_POP_PER_MIN = [2000, 2500, 3500, 4000, 5000]            # 农场每分钟加人口
-FACTORY_INCOME_PER_MIN = [0.2, 0.4, 1.0]                     # 工厂人均收入（元/人/分钟）
+FACTORY_INCOME_BONUS = [0.1, 0.2, 0.4]                       # 工厂人均收入加成（元/人/分钟，加法）：人均 0.2/0.3/0.5 = ×2/×3/×5（平衡修复：原 ×10 过强）
 FORT_DEF_BONUS = [0.5, 1.0, 2.0]                             # 堡垒防御加成
 LAB_COLONIZE_PRICE = [1.0, 0.8, 0.4]                         # 殖民价 元/km²（按研究院最高等级）
 LAB_COMBAT_BONUS = [0.0, 0.25, 0.25, 0.5]                    # 研究院战斗力加成（P2 已定稿：有效兵力增攻）
@@ -328,16 +330,28 @@ class MapGame:
         return LAB_INCOME_MULT[self._lab_level(pid)]
 
     def _econ_mult(self, pid):
-        """经济同盟收入倍率：每个在盟伙伴 +15%（伙伴出局则失效）"""
-        m = 1.0
+        """经济同盟收入倍率：每个在盟伙伴 +15%，总加成封顶 +60%（防多国抱团滚雪球）"""
+        bonus = 0.0
         sp = str(pid)
         for pr in self.econunions:
             if sp in pr:
                 other = pr[0] if pr[1] == sp else pr[1]
                 op = self.players.get(other)
                 if op and op.alive:
-                    m += ECON_UNION_INCOME_BONUS
-        return m
+                    bonus += ECON_UNION_INCOME_BONUS
+        return 1.0 + min(bonus, ECON_UNION_CAP)
+
+    def _player_income_rate(self, pid):
+        """pid 当前每秒基础收入（含工厂/研究院/经济同盟，不含制裁削减），供制裁效果计算"""
+        sp = str(pid)
+        total = 0.0
+        for r in self.regions.values():
+            if str(r['owner']) != sp or r['pop'] <= 0:
+                continue
+            fac = FACTORY_INCOME_BONUS[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.0
+            total += r['pop'] / INCOME_DIVISOR * ((0.1 + fac) / 0.1) \
+                * self._income_mult(pid) * self._econ_mult(pid)
+        return total
 
     def _total_troops(self, pid):
         """总兵力 = 名下各地块驻军 + 在途/驻扎军队"""
@@ -414,6 +428,9 @@ class MapGame:
                 return False, '攻占得来的地块不能征兵'
             if int(region_i) in self.dmz:
                 return False, '非军事区内禁止征兵'
+            le = self.leases.get(int(region_i))
+            if le and str(le['lessee']) == str(pid):
+                return False, '租借的地块不能征兵（到期归还原主，保护原主人口）'
             cap = self._armlimit_cap(pid)
             if cap is not None and self._total_troops(pid) + count > cap:
                 return False, '军备限制条约：总兵力上限 %d（当前 %d）' % (cap, self._total_troops(pid))
@@ -576,9 +593,9 @@ class MapGame:
                 owner = self.players.get(r['owner'])
                 if not owner or not owner.alive:
                     continue
-                # 收入：人口/600 × 工厂倍率 × 研究院倍率
-                fac = FACTORY_INCOME_PER_MIN[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.1
-                owner.money += r['pop'] / INCOME_DIVISOR * (fac / 0.1) * self._income_mult(r['owner']) \
+                # 收入：人口/600 × 工厂加成 × 研究院倍率
+                fac = FACTORY_INCOME_BONUS[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.0
+                owner.money += r['pop'] / INCOME_DIVISOR * ((0.1 + fac) / 0.1) * self._income_mult(r['owner']) \
                     * self._econ_mult(r['owner']) * (1.0 - self._sanction_pct(r['owner'])) * dt
                 # 农场：每分钟持续加人口
                 farm = r['b'].get('farm', 0)
@@ -667,6 +684,13 @@ class MapGame:
                     if ln['remain'] > 1:
                         self.dip_log.append('💸 %s 债务违约：拖欠 %s %d 元'
                                             % (br.name, lb.name, int(ln['remain'])))
+                        # 平衡修复：违约自动宣战（债权方武力追债），杜绝零成本白嫖
+                        if self._tpair(ln['lender'], ln['borrower']) not in self.wars:
+                            ok, res = self.declare_war(ln['lender'], ln['borrower'])
+                            if ok:
+                                tag = '（背叛盟约）' if 'alliance' in res.get('broken', []) else ''
+                                self.dip_log.append('⚔ %s 自动向 %s 宣战追债%s'
+                                                    % (lb.name, br.name, tag))
 
             # 1f) 情报可见权时效
             for iid in list(self.intel.keys()):
@@ -781,7 +805,7 @@ class MapGame:
 
             # 3) 战斗结算
             for i in list(self.battles.keys()):
-                self._resolve_battle_tick(i, dt)
+                self._resolve_battle_tick(i, dt, dirty_players)
                 dirty_regions.add(i)
 
             # 4) 出局与胜负
@@ -1087,7 +1111,7 @@ class MapGame:
         # 守军离开驻军状态，锁定在战斗中
         r['troops'] = 0
 
-    def _resolve_battle_tick(self, i, dt):
+    def _resolve_battle_tick(self, i, dt, dirty_players=None):
         """按比例损耗（P1/P3 已定稿：防御减伤型）：
         每秒损失 = max(对方当前有效兵力, 开战前对方兵力) × K ÷ (1 + 己方防御加成)
         有效兵力 = 兵力 × (1 + 研究院战斗力加成)
@@ -1111,7 +1135,7 @@ class MapGame:
             share = a['troops'] / atk_total   # 守方火力按兵力占比分摊
             a['troops'] = max(0.0, a['troops'] - max(def_pow, b['def_t0']) * BATTLE_K * share * dt)
         if b['def_troops'] <= 0 or atk_total <= 0:
-            self._end_battle(i, b)
+            self._end_battle(i, b, dirty_players)
 
     def _retreat_army(self, pid, troops, path, legs):
         """残兵原路返程（多攻方混战未获占领者）；旧快照战场无路径时残兵就地消失"""
@@ -1124,7 +1148,7 @@ class MapGame:
         })
         self.next_army_id += 1
 
-    def _end_battle(self, i, b):
+    def _end_battle(self, i, b, dirty_players=None):
         del self.battles[i]
         atk_alive = {pid: a for pid, a in b['atk'].items() if a['troops'] > 0}
         # ---- 海战：无占地奖励，胜者残兵继续原航程 ----
@@ -1145,6 +1169,9 @@ class MapGame:
             w = self.players.get(wp)
             if w and lp:
                 w.money += loot
+                if dirty_players is not None:
+                    dirty_players.add(wp)
+                    dirty_players.add(lp)
             remain = atk_alive[wp]['troops'] if winner_atk else b['def_troops']
             if remain > 0 and src:
                 nav = dict(src)
@@ -1177,6 +1204,9 @@ class MapGame:
             w = self.players.get(wp)
             if w:
                 w.money += loot
+                if dirty_players is not None:
+                    dirty_players.add(wp)
+                    dirty_players.add(lp)
         if winner == 'atk':
             if r['owner'] is None:
                 # 无主地战斗胜利：只获驻军权，不占领
@@ -1189,6 +1219,17 @@ class MapGame:
                 r['troops'] = atk_alive[wp]['troops']
                 r['conquest'] = True
                 r['recruited'] = 0.0
+                # 占领掠夺（平衡修复）：胜者按该地人口 ×2 元索取战争赔款，从败方全局资金扣除
+                loser = self.players.get(b['def_pid'])
+                if loser and loser.alive:
+                    pl = min(r['pop'] * WAR_POP_PLUNDER, max(loser.money, 0))
+                    if pl > 0:
+                        loser.money -= pl
+                        w2 = self.players.get(wp)
+                        if w2:
+                            w2.money += pl
+                        if dirty_players is not None:
+                            dirty_players.add(b['def_pid'])
             # 未获占领的其余攻方残兵原路返程
             for pid, a in atk_alive.items():
                 if pid != wp:
@@ -1430,13 +1471,19 @@ class MapGame:
         return True, ''
 
     def _sanction_pct(self, pid):
-        """pid 当前被联合制裁的收入削减比例（多案叠加，封顶）"""
+        """联合制裁效果与成员总出资挂钩（平衡修复：原固定 15%/成员，1 元/秒即可白嫖削减）：
+        目标收入削减% = 全体成员每秒总出资 ÷ 目标每秒收入，封顶 50%——烧钱比 1:1，伤敌一千自损八百"""
         sp = str(pid)
-        pct = 0.0
+        rate = 0.0
         for s in self.sanctions.values():
             if s['target'] == sp:
-                pct += SANCTION_PCT_PER_MEMBER * len(s['members'])
-        return min(pct, SANCTION_PCT_CAP)
+                rate += sum(s['members'].values())
+        if rate <= 0:
+            return 0.0
+        income = self._player_income_rate(pid)
+        if income <= 0:
+            return SANCTION_PCT_CAP
+        return min(rate / income, SANCTION_PCT_CAP)
 
     def sanction_leave(self, pid, sid):
         """制裁成员单方退出（目标亦可被动等待瓦解）"""

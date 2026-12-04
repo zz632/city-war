@@ -710,7 +710,7 @@ function renderDipArea(){
       }else if(p.type==="defpact"){
         h+='<div class="dim" style="width:100%">共同防御条约：一方被宣战时，另一方自动对其宣战参战（北约式）</div>';
       }else if(p.type==="econunion"){
-        h+='<div class="dim" style="width:100%">经济同盟：双方收入各 +15%（贸易一体化，真实经济共同体）</div>';
+        h+='<div class="dim" style="width:100%">经济同盟：双方收入各 +15%（贸易一体化，总加成封顶 +60%）</div>';
       }else if(p.type==="techshare"){
         h+='<div class="dim" style="width:100%">技术共享：双方战斗均取两国最高研究院加成（共享军事科技）</div>';
       }else if(p.type==="dmz"){
@@ -741,8 +741,8 @@ function renderDipArea(){
           :("雇佣对方 "+fmt(p.give.troops)+" 兵（自#"+p.give.src+"→#"+p.give.dst+"）"+Math.round(p.term||0)+" 秒"+(p.give?(p.want.money?("，雇佣费 "+fmt(p.want.money)+" 元"):"，免费"):"")+"——期满自动归还原主"))+'</div>';
       }else if(p.type==="sanction"){
         h+='<div class="dim" style="width:100%">'+(p.dir==="out"
-          ?("邀请对方共同制裁 "+esc(pname(p.target))+"：我方每秒出资 "+fmt(p.give.money)+" 元，对方每秒出资 "+fmt(p.want.money)+" 元，持续 "+Math.round((p.term||0)/60)+" 分钟——目标收入 -15%/成员（上限50%），出资烧毁，可随时退出")
-          :("邀请你共同制裁 "+esc(pname(p.target))+"：对方每秒出资 "+fmt(p.give.money)+" 元，你每秒出资 "+fmt(p.want.money)+" 元，持续 "+Math.round((p.term||0)/60)+" 分钟——目标收入 -15%/成员（上限50%），可随时退出"))+'</div>';
+          ?("邀请对方共同制裁 "+esc(pname(p.target))+"：我方每秒出资 "+fmt(p.give.money)+" 元，对方每秒出资 "+fmt(p.want.money)+" 元，持续 "+Math.round((p.term||0)/60)+" 分钟——目标收入削减 = 双方总出资 ÷ 目标每秒收入（封顶50%），出资烧毁，可随时退出")
+          :("邀请你共同制裁 "+esc(pname(p.target))+"：对方每秒出资 "+fmt(p.give.money)+" 元，你每秒出资 "+fmt(p.want.money)+" 元，持续 "+Math.round((p.term||0)/60)+" 分钟——目标收入削减 = 总出资 ÷ 目标每秒收入（封顶50%），可随时退出"))+'</div>';
       }else if(p.type==="ultimatum"){
         h+='<div class="dim" style="width:100%">'+(p.dir==="out"
           ?("限期 "+Math.round((p.term||0))+" 秒要求对方付出："+esc(dipDesc(p.want))+"——超时未接受将自动宣战！")
@@ -784,7 +784,7 @@ function penTxt(kind,pid){const p=(DIP_TREATIES.penalties||[]).find(x=>x.kind===
   if(T.allies.length)for(const x of T.allies)h+='<div><span class="pbtn">🤝 盟友：'+esc(pname(x.pid))+(x.secret?' 🔒秘密':'')+penTxt('alliance',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'alliance\')">解盟</button></div>';
   if(T.naps.length)for(const x of T.naps)h+='<div><span class="pbtn">📃 互不侵犯：'+esc(pname(x.pid))+(x.secret?' 🔒秘密':'')+penTxt('nap',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'nap\')">撕毁</button></div>';
   if(T.defpacts&&T.defpacts.length)for(const x of T.defpacts)h+='<div><span class="pbtn">🛡 共同防御：'+esc(pname(x.pid))+(x.secret?' 🔒秘密':'')+penTxt('defpact',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'defpact\')">解除</button></div>';
-  if(T.econunions&&T.econunions.length)for(const x of T.econunions)h+='<div><span class="pbtn">💠 经济同盟：'+esc(pname(x.pid))+'（双方收入+15%）'+(x.secret?' 🔒秘密':'')+penTxt('econunion',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'econunion\')">退出</button></div>';
+  if(T.econunions&&T.econunions.length)for(const x of T.econunions)h+='<div><span class="pbtn">💠 经济同盟：'+esc(pname(x.pid))+'（双方收入+15%，封顶+60%）'+(x.secret?' 🔒秘密':'')+penTxt('econunion',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'econunion\')">退出</button></div>';
   if(T.techshares&&T.techshares.length)for(const x of T.techshares)h+='<div><span class="pbtn">🔬 技术共享：'+esc(pname(x.pid))+(x.secret?' 🔒秘密':'')+penTxt('techshare',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'techshare\')">终止</button></div>';
   if(T.guarantees&&T.guarantees.length)for(const x of T.guarantees)h+='<div><span class="pbtn">🛡 '+(x.dir==="out"?"我为":"获得")+' '+esc(pname(x.other))+(x.dir==="out"?" 提供安全保证":" 的安全保证")+(x.secret?' 🔒秘密':'')+penTxt('guarantee',x.other)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.other+'\',\'guarantee\')">解除</button></div>';
   if(T.armlimits&&T.armlimits.length)for(const x of T.armlimits)h+='<div><span class="pbtn">🎖 军备限制：与 '+esc(pname(x.other))+'（双方总兵力 ≤'+fmt(x.cap)+'）'+(x.secret?' 🔒秘密':'')+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.other+'\',\'armlimit\')">解除</button></div>';
@@ -864,7 +864,7 @@ function penTxt(kind,pid){const p=(DIP_TREATIES.penalties||[]).find(x=>x.kind===
     h+='<div><input id="wantMoney" type="number" min="0" placeholder="雇佣费元" style="width:80px">'
       +'<input id="dipTerm" type="number" min="1" placeholder="雇佣秒数" style="width:90px"></div>';
   }else if(DIP_TYPE==="sanction"){
-    h+='<div class="dim" style="margin-top:4px">联合制裁：目标收入 -15%/成员（上限50%），出资烧毁，可随时退出</div>';
+    h+='<div class="dim" style="margin-top:4px">联合制裁：目标收入削减 = 全体成员每秒总出资 ÷ 目标每秒收入（封顶50%），出资烧毁，可随时退出</div>';
     h+='<div><input id="giveMoney" type="number" min="1" placeholder="我方每秒出资" style="width:95px">'
       +'<input id="wantMoney" type="number" min="1" placeholder="对方每秒出资" style="width:95px">'
       +'<input id="dipTerm" type="number" min="1" placeholder="制裁秒数" style="width:80px"></div>';
@@ -1234,7 +1234,7 @@ const BLD={
   fort:{name:"堡垒",cost:[3000,16000,20000],time:[60,90,120],max:3,fx:["+50%防御","+100%防御","+200%防御"]},
   tower:{name:"瞭望塔",cost:[3000,7000,15000],time:[30,60,90],max:3,fx:["视野2·+50%防御","视野3","视野4"]},
   farm:{name:"农场",cost:[2000,3000,5000,7500,10000],time:[30,60,60,90,120],max:5,fx:["+2000人/分","+2500人/分","+3500人/分","+4000人/分","+5000人/分"]},
-  factory:{name:"工厂",cost:[3000,7500,20000],time:[60,90,120],max:3,fx:["人均×2","人均×4","人均×10"]},
+  factory:{name:"工厂",cost:[3000,7500,20000],time:[60,90,120],max:3,fx:["人均+0.1（×2）","人均+0.2（×3）","人均+0.4（×5）"]},
   port:{name:"港口",cost:[5000],time:[0],max:1,fx:["解锁出航"]},
   camp:{name:"营地",cost:[7500],time:[0],max:1,fx:["兵耗减半"]},
   lab:{name:"研究院",cost:[20000,30000,50000],time:[90,120,150],max:3,fx:["殖民0.8·战+25%·收+25%","殖民0.4","战+50%·收+50%"]},
