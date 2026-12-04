@@ -27,6 +27,8 @@ MAX_RECRUIT_PCT = 0.2            # 单块地征兵上限 = 人口 × 20%
 WAR_LOOT_PCT = 0.2               # 战利品 = 开战前对方军队 × 1/5
 PEACE_SECONDS = 300              # 开局保护期：300 秒内禁止向他人有主地块出兵（反速攻）
 MILITIA_PCT = 0.05               # 民兵：守军为 0 时守方等效兵力 = 人口 × 5%（杜绝兵不血刃）
+SANCTION_PCT_PER_MEMBER = 0.15   # 联合制裁：每成员削减目标 15% 收入
+SANCTION_PCT_CAP = 0.5           # 联合制裁：收入削减上限 50%
 
 # 建筑（名称/各等级花费/建造秒数(已减半)/效果）
 BUILDINGS = {
@@ -149,6 +151,11 @@ class MapGame:
         self.loans = {}         # id -> {'lender','borrower','remain','per_tick','left'}
         self.next_loan_id = 1
         self.intel = {}         # id -> {'about','viewer','left'}：军情可见权
+        # ---- 条约 III（规则 17：和平条款/共同防御/雇佣兵/联合制裁） ----
+        self.defpacts = set()   # {(a,b) 有序对}：共同防御（一方被宣战时盟友自动参战）
+        self.mercs = {}         # army_id -> {'orig','hirer','home','dst','troops','left','grace'}：雇佣兵（到期撤军）
+        self.sanctions = {}     # id -> {'members':{pid:rate},'target','left'}：联合制裁（按秒出资烧钱）
+        self.next_sanction_id = 1
         self.dip_log = []       # 引擎侧外交事件广播队列（随 mm_delta 推送）
 
     # ---------- 选地 ----------
@@ -518,7 +525,8 @@ class MapGame:
                     continue
                 # 收入：人口/600 × 工厂倍率 × 研究院倍率
                 fac = FACTORY_INCOME_PER_MIN[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.1
-                owner.money += r['pop'] / INCOME_DIVISOR * (fac / 0.1) * self._income_mult(r['owner']) * dt
+                owner.money += r['pop'] / INCOME_DIVISOR * (fac / 0.1) * self._income_mult(r['owner']) \
+                    * (1.0 - self._sanction_pct(r['owner'])) * dt
                 # 农场：每分钟持续加人口
                 farm = r['b'].get('farm', 0)
                 if farm:
@@ -613,6 +621,78 @@ class MapGame:
                 it['left'] -= dt
                 if it['left'] <= 0:
                     del self.intel[iid]
+
+            # 1g) 雇佣兵期满撤军（规则 17.3）：军团归还原主
+            for mid in list(self.mercs.keys()):
+                mc = self.mercs[mid]
+                fo = self.players.get(mc['orig'])
+                ho = self.players.get(mc['hirer'])
+                if not fo or not fo.alive:
+                    # 原主出局：雇佣兵就地解散（归雇主）
+                    del self.mercs[mid]
+                    continue
+                if not ho or not ho.alive:
+                    mc['left'] = 0   # 雇主出局：立即撤军
+                else:
+                    mc['left'] -= dt
+                if mc['left'] > 0:
+                    continue
+                recalled = False
+                # 仍在途的军团：原路调回
+                for a in self.armies:
+                    if a['id'] == mid and a['pid'] == mc['hirer'] and a['pos_km'] < a['total_km']:
+                        self._merc_recall_in_transit(a, mc, dirty_players)
+                        recalled = True
+                        break
+                if recalled:
+                    del self.mercs[mid]
+                    self.dip_log.append('🪖 雇佣期满：%s 的军团撤离返程' % fo.name)
+                    continue
+                # 已并入驻地：从雇主驻地抽回同等兵力（战损不足则撤现存）
+                r = self.regions.get(mc['dst'])
+                if r is not None and r['garrison'] == mc['hirer'] and r['troops'] > 0:
+                    n = min(r['troops'], mc['troops'])
+                    r['troops'] -= n
+                    self.pending_regions.add(mc['dst'])
+                    ok2, err2 = self._merc_recall_from_region(mc['dst'], mc['orig'], mc['home'], n)
+                    del self.mercs[mid]
+                    if ok2:
+                        self.dip_log.append('🪖 雇佣期满：%s 的军团（%d 兵）撤离 %s 返程'
+                                            % (fo.name, n, mdata.get(mc['dst']).get('n', mc['dst'])))
+                    else:
+                        self.dip_log.append('🪖 雇佣期满：%s 的军团就地解散（%s）' % (fo.name, err2))
+                    continue
+                # 军团正处战场/驻军未归：宽限等待，超宽限期按失联解散
+                mc['grace'] = mc.get('grace', 60.0) - dt
+                if mc['grace'] <= 0:
+                    del self.mercs[mid]
+                    self.dip_log.append('🪖 雇佣期满：%s 的军团失联解散' % fo.name)
+
+            # 1h) 联合制裁（规则 17.4）：成员按秒出资烧钱，目标收入被削减
+            for sid in list(self.sanctions.keys()):
+                s = self.sanctions[sid]
+                tg = self.players.get(s['target'])
+                s['left'] -= dt
+                for m in list(s['members'].keys()):
+                    mp = self.players.get(m)
+                    cost = s['members'][m] * dt
+                    if not mp or not mp.alive or mp.money < cost:
+                        del s['members'][m]
+                        if mp and mp.alive:
+                            self.dip_log.append('🚫 %s 退出对 %s 的制裁（无力继续出资）'
+                                                % (mp.name, tg.name if tg else '?'))
+                        continue
+                    mp.money -= cost   # 出资烧钱（维持制裁的成本）
+                    dirty_players.add(m)
+                if not s['members']:
+                    del self.sanctions[sid]
+                    self.dip_log.append('🚫 对 %s 的联合制裁瓦解' % (tg.name if tg else '?'))
+                    dirty_players.add(s['target'])
+                    continue
+                if s['left'] <= 0:
+                    del self.sanctions[sid]
+                    self.dip_log.append('🚫 对 %s 的联合制裁到期结束' % (tg.name if tg else '?'))
+                    dirty_players.add(s['target'])
 
             # 2) 行军（海陆分段速度：陆 83km/s，海 166km/s）+ 行军兵耗（规则 4.2：无营地减半）
             arrived = []
@@ -715,6 +795,10 @@ class MapGame:
                 'loans': {str(k): dict(v) for k, v in self.loans.items()},
                 'next_loan_id': self.next_loan_id,
                 'intel': {str(k): dict(v) for k, v in self.intel.items()},
+                'defpacts': [list(k) for k in self.defpacts],
+                'mercs': {str(k): dict(v) for k, v in self.mercs.items()},
+                'sanctions': {str(k): dict(v) for k, v in self.sanctions.items()},
+                'next_sanction_id': self.next_sanction_id,
             }
 
     @classmethod
@@ -764,6 +848,10 @@ class MapGame:
         g.loans = {int(k): v for k, v in snap.get('loans', {}).items()}
         g.next_loan_id = snap.get('next_loan_id', 1)
         g.intel = {int(k): v for k, v in snap.get('intel', {}).items()}
+        g.defpacts = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('defpacts', []))
+        g.mercs = {int(k): v for k, v in snap.get('mercs', {}).items()}
+        g.sanctions = {int(k): v for k, v in snap.get('sanctions', {}).items()}
+        g.next_sanction_id = snap.get('next_sanction_id', 1)
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -1096,11 +1184,76 @@ class MapGame:
             })
             self.next_army_id += 1
 
-    def dip_propose(self, pid, to_pid, ptype, give, want, note='', term=0):
+    def _merc_recall_in_transit(self, army, mc, dirty_players):
+        """雇佣兵仍在途：镜像已走路段，原路调回原主 home（军团易主为原主）"""
+        legs, path, pos = army['legs'], army['path'], army['pos_km']
+        cum = 0.0
+        idx, prog = len(legs) - 1, legs[-1]['km'] if legs else 0.0
+        for k, l in enumerate(legs):
+            if cum + l['km'] > pos:
+                idx, prog = k, pos - cum
+                break
+            cum += l['km']
+        army['pid'] = mc['orig']
+        army['path'] = list(reversed(path[:idx + 1]))
+        army['legs'] = [{'mode': legs[idx]['mode'], 'km': prog}] \
+            + [{'mode': legs[k]['mode'], 'km': legs[k]['km']} for k in range(idx - 1, -1, -1)]
+        army['pos_km'] = 0.0
+        army['total_km'] = prog + sum(l['km'] for l in army['legs'][1:])
+        dirty_players.add(mc['orig'])
+
+    def _merc_recall_from_region(self, ri, orig, home, troops):
+        """雇佣兵已并入驻地：从 ri 抽 troops 兵按路返家 home。返回 (ok, err)"""
+        blocked = {j for j, rr in self.regions.items()
+                   if rr['owner'] is not None and rr['owner'] != orig
+                   and not self._can_pass(rr['owner'], orig)}
+        path = mdata.find_path(ri, home, blocked)
+        if path:
+            legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
+                    for k in range(len(path) - 1)]
+        elif self.regions.get(ri, {}).get('b', {}).get('port'):
+            path = [ri, home]
+            legs = [{'mode': 'sea', 'km': mdata.segment_km(ri, home)}]
+        else:
+            return False, '无路返家且驻地未建港口，军团就地解散'
+        self.armies.append({
+            'id': self.next_army_id, 'pid': orig, 'troops': troops,
+            'path': path, 'legs': legs, 'pos_km': 0.0,
+            'total_km': sum(l['km'] for l in legs),
+        })
+        self.next_army_id += 1
+        return True, ''
+
+    def _sanction_pct(self, pid):
+        """pid 当前被联合制裁的收入削减比例（多案叠加，封顶）"""
+        sp = str(pid)
+        pct = 0.0
+        for s in self.sanctions.values():
+            if s['target'] == sp:
+                pct += SANCTION_PCT_PER_MEMBER * len(s['members'])
+        return min(pct, SANCTION_PCT_CAP)
+
+    def sanction_leave(self, pid, sid):
+        """制裁成员单方退出（目标亦可被动等待瓦解）"""
+        with self.lock:
+            s = self.sanctions.get(int(sid))
+            if not s or str(pid) not in s['members']:
+                return False, '你不是该制裁的参与方'
+            del s['members'][str(pid)]
+            tg = self.players.get(s['target'])
+            if not s['members']:
+                del self.sanctions[int(sid)]
+                self.dip_log.append('🚫 对 %s 的联合制裁瓦解' % (tg.name if tg else '?'))
+            else:
+                self.dip_log.append('🚫 %s 退出对 %s 的制裁' % (self.players[pid].name, tg.name if tg else '?'))
+            return True, {'target': s['target']}
+
+    def dip_propose(self, pid, to_pid, ptype, give, want, note='', term=0, target=None):
         """发起外交提案。类型：
         passage=借道 trade=交易 gift=赠送 alliance=结盟 nap=互不侵犯
-        ceasefire=停战/调停 tribute=岁币 ultimatum=最后通牒
-        lease=租借领土 loan=战争贷款 intel=情报交易"""
+        ceasefire=停战/调停(交战方可附割地赔款条款) tribute=岁币 ultimatum=最后通牒
+        lease=租借领土 loan=战争贷款 intel=情报交易
+        defpact=共同防御 merc=雇佣兵 sanction=联合制裁(target=被制裁方)"""
         with self.lock:
             if self.phase != 'playing' or self.paused:
                 return False, '游戏未开始或已暂停'
@@ -1113,7 +1266,7 @@ class MapGame:
             if not q or not q.alive:
                 return False, '对方不存在或已出局'
             TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
-                     'ultimatum', 'lease', 'loan', 'intel')
+                     'ultimatum', 'lease', 'loan', 'intel', 'defpact', 'merc', 'sanction')
             if ptype not in TYPES:
                 return False, '未知提案类型'
             give = self._clean_side(give)
@@ -1124,10 +1277,60 @@ class MapGame:
                 if ptype in ('alliance', 'nap') and (pair in self.allies or pair in self.naps):
                     return False, '双方已有同盟或互不侵犯条约'
             elif ptype == 'ceasefire':
-                # 调停（规则 15.5）：提案方可为第三方，对象必须处于交战
+                # 停战/和平条约（规则 17.1）：from 与 to 交战时可附割地赔款条款（原子生效）；
+                # from 为第三方 = 调停，不允许条款
+                at_war_pair = pair in self.wars
+                has_terms = (give['money'] or give['troops'] or give['region'] is not None
+                             or want['money'] or want['troops'] or want['region'] is not None)
+                if at_war_pair:
+                    if has_terms:
+                        err = self._check_side(give, pid, to_pid)
+                        if err:
+                            return False, '和平条款有误：%s' % err
+                        err = self._check_side(want, to_pid, pid)
+                        if err:
+                            return False, '和平条款有误：%s' % err
+                else:
+                    if not any(str(to_pid) in pr for pr in self.wars):
+                        return False, '对方未处于交战状态，无需停战'
+                    if has_terms:
+                        return False, '第三方调停不能附带条款'
+                    give = want = self._clean_side({})
+            elif ptype == 'defpact':
+                # 共同防御（规则 17.2）：一方被宣战时另一方自动参战
                 give = want = self._clean_side({})
-                if not any(str(to_pid) in pr for pr in self.wars):
-                    return False, '对方未处于交战状态，无需停战'
+                if pair in self.defpacts:
+                    return False, '双方已有共同防御条约'
+                if pair in self.wars:
+                    return False, '交战双方不能缔结共同防御条约'
+            elif ptype == 'merc':
+                # 雇佣兵（规则 17.3）：give.troops/src/dst=出借军团部署，want.money=一次性雇佣费，term=雇佣时长
+                if give['troops'] <= 0:
+                    return False, '必须出借军队'
+                if want['troops'] or want['region'] is not None:
+                    return False, '雇佣费只能是资金'
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '雇佣时长需在 1~86400 秒'
+                err = self._check_side(give, pid, to_pid)
+                if err:
+                    return False, '出兵有误：%s' % err
+                err = self._check_side(want, to_pid, pid)
+                if err:
+                    return False, '雇佣费有误：%s' % err
+            elif ptype == 'sanction':
+                # 联合制裁（规则 17.4）：give.money=发起方每秒出资，want.money=受邀方每秒出资，target=被制裁方
+                if give['money'] <= 0 or want['money'] <= 0:
+                    return False, '双方每秒出资都必须大于 0'
+                if give['troops'] or give['region'] is not None \
+                        or want['troops'] or want['region'] is not None:
+                    return False, '制裁出资只能是资金'
+                t = self.players.get(str(target))
+                if not t or not t.alive or str(target) in (str(pid), str(to_pid)):
+                    return False, '制裁目标无效'
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '制裁时长需在 1~86400 秒'
             elif ptype == 'tribute':
                 if give['money'] <= 0:
                     return False, '岁币金额必须大于 0'
@@ -1186,6 +1389,8 @@ class MapGame:
             prop = {'id': self.next_prop_id, 'type': ptype, 'from': str(pid), 'to': str(to_pid),
                     'give': give, 'want': want, 'note': str(note)[:100], 'ts': time.time(),
                     'term': int(term)}
+            if ptype == 'sanction':
+                prop['target'] = str(target)
             if ptype == 'ultimatum':
                 prop['deadline'] = self.sec + prop['term']   # 游戏秒（暂停冻结，防暂停逃通牒）
             self.next_prop_id += 1
@@ -1216,9 +1421,18 @@ class MapGame:
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
             if prop['type'] == 'ceasefire':
-                # 调停（规则 15.5）：结束对象方的全部战争并自动互不侵犯
-                targets = [b for b in {x for pr in self.wars for x in pr}
-                           if str(b) == prop['to']]
+                # 停战/和平条约（规则 17.1）：先验条款 → 结束战争 → 条款原子生效（割地赔款无法赖账）
+                dirty = set()
+                gv, wt = prop['give'], prop['want']
+                has_terms = (gv['money'] or gv['troops'] or gv['region'] is not None
+                             or wt['money'] or wt['troops'] or wt['region'] is not None)
+                if has_terms:
+                    err = self._check_side(gv, prop['from'], prop['to'])
+                    if err:
+                        return False, '出价方条件已变化：%s' % err
+                    err = self._check_side(wt, prop['to'], prop['from'])
+                    if err:
+                        return False, '应答方条件已变化：%s' % err
                 ended = 0
                 if str(prop['to']) in {x for pr in self.wars for x in pr}:
                     for other in [o for pr in self.wars if str(prop['to']) in pr
@@ -1228,8 +1442,46 @@ class MapGame:
                             ended += self._ceasefire_end(prop['to'], other)
                             self.wars.discard(pair)
                             self.naps.add(pair)
+                if has_terms:
+                    self._exec_side(gv, prop['from'], prop['to'], dirty)
+                    self._exec_side(wt, prop['to'], prop['from'], dirty)
+                    self.pending_regions |= dirty
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop, 'ended': ended}
+            if prop['type'] == 'defpact':
+                pair = tuple(sorted((prop['from'], prop['to'])))
+                self.defpacts.add(pair)
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'merc':
+                # 雇佣兵：雇佣费一次付清，军团以雇主名义行军作战；到期自动撤还原主
+                err = self._check_side(prop['give'], prop['from'], prop['to'])
+                if err:
+                    return False, '出借方条件已变化：%s' % err
+                err = self._check_side(prop['want'], prop['to'], prop['from'])
+                if err:
+                    return False, '应答方条件已变化：%s' % err
+                dirty = set()
+                if prop['want']['money'] > 0:
+                    self._exec_side(prop['want'], prop['to'], prop['from'], dirty)
+                aid = self.next_army_id
+                self._exec_side(prop['give'], prop['from'], prop['to'], dirty)
+                self.mercs[aid] = {'orig': prop['from'], 'hirer': prop['to'],
+                                   'home': prop['give']['src'], 'dst': prop['give']['dst'],
+                                   'troops': int(prop['give']['troops']),
+                                   'left': float(prop['term']), 'grace': 60.0}
+                self.pending_regions |= dirty
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'aid': aid}
+            if prop['type'] == 'sanction':
+                sid = self.next_sanction_id
+                self.next_sanction_id += 1
+                self.sanctions[sid] = {
+                    'members': {prop['from']: float(prop['give']['money']),
+                                prop['to']: float(prop['want']['money'])},
+                    'target': prop['target'], 'left': float(prop['term'])}
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'sid': sid}
             if prop['type'] == 'tribute':
                 tid = self.next_prop_id
                 self.next_prop_id += 1
@@ -1332,7 +1584,7 @@ class MapGame:
             return True, key
 
     def _cleanup_player(self, pid):
-        """玩家退场清理：借道/提案/条约/岁币/租约/贷款/情报"""
+        """玩家退场清理：借道/提案/条约/岁币/租约/贷款/情报/共同防御/雇佣兵/制裁"""
         sp = str(pid)
         self.passage = {(g, t) for (g, t) in self.passage if g != sp and t != sp}
         self.proposals = {k: v for k, v in self.proposals.items()
@@ -1340,6 +1592,7 @@ class MapGame:
         self.wars = {pr for pr in self.wars if sp not in pr}
         self.allies = {pr for pr in self.allies if sp not in pr}
         self.naps = {pr for pr in self.naps if sp not in pr}
+        self.defpacts = {pr for pr in self.defpacts if sp not in pr}
         self.tributes = {k: v for k, v in self.tributes.items()
                          if v['from'] != sp and v['to'] != sp}
         self.leases = {i: v for i, v in self.leases.items() if v.get('orig') != sp}
@@ -1347,6 +1600,12 @@ class MapGame:
                       if v['lender'] != sp and v['borrower'] != sp}
         self.intel = {k: v for k, v in self.intel.items()
                       if v['about'] != sp and v['viewer'] != sp}
+        self.mercs = {k: v for k, v in self.mercs.items()
+                      if v['orig'] != sp and v['hirer'] != sp}
+        self.sanctions = {k: v for k, v in self.sanctions.items()
+                          if v['target'] != sp}
+        for s in self.sanctions.values():
+            s['members'].pop(sp, None)
 
     def drain_dip_log(self):
         """取出引擎侧外交事件广播（events 层调 toast 推全房间）"""
@@ -1398,12 +1657,33 @@ class MapGame:
             my_loans.sort(key=lambda x: x['id'])
             my_intel = [{'about': it['about'], 'left': int(it['left'])}
                         for it in self.intel.values() if it['viewer'] == me]
+            my_sanctions = []
+            for k, s in self.sanctions.items():
+                if me in s['members'] or s['target'] == me:
+                    my_sanctions.append({
+                        'id': k,
+                        'role': 'member' if me in s['members'] else 'target',
+                        'target': s['target'],
+                        'rate': int(s['members'].get(me, 0)),
+                        'members': len(s['members']),
+                        'pct': int(round(self._sanction_pct(s['target']) * 100)),
+                        'left': int(s['left'])})
+            my_sanctions.sort(key=lambda x: x['id'])
+            my_mercs = []
+            for aid, mc in self.mercs.items():
+                if mc['orig'] == me or mc['hirer'] == me:
+                    my_mercs.append({'aid': aid,
+                                     'dir': 'out' if mc['orig'] == me else 'in',
+                                     'troops': mc['troops'], 'left': int(mc['left'])})
+            my_mercs.sort(key=lambda x: x['aid'])
             return {'proposals': props, 'passage_in': pin, 'passage_out': pout,
                     'wars': [b for (a, b) in _named(self.wars)],
                     'allies': [b for (a, b) in _named(self.allies)],
                     'naps': [b for (a, b) in _named(self.naps)],
+                    'defpacts': [b for (a, b) in _named(self.defpacts)],
                     'tributes': trib, 'leases': my_leases,
-                    'loans': my_loans, 'intel': my_intel}
+                    'loans': my_loans, 'intel': my_intel,
+                    'sanctions': my_sanctions, 'mercs': my_mercs}
 
     # ---------- 条约：宣战 / 停战 / 撕毁（规则 14） ----------
     @staticmethod
@@ -1441,8 +1721,22 @@ class MapGame:
             if pair in self.naps:
                 self.naps.discard(pair)
                 broken.append('nap')
+            if pair in self.defpacts:
+                self.defpacts.discard(pair)
+                broken.append('defpact')
             self.wars.add(pair)
-            return True, {'broken': broken, 'target': str(target)}
+            # 共同防御（规则 17.2）：被侵略方的共同防御盟友自动参战（防御性宣战不再连锁）
+            auto_join = []
+            for dp in list(self.defpacts):
+                if str(target) in dp:
+                    other = dp[0] if dp[1] == str(target) else dp[1]
+                    if other != str(pid) and self._tpair(pid, other) not in self.wars:
+                        self.wars.add(self._tpair(pid, other))
+                        auto_join.append(other)
+                        op = self.players.get(other)
+                        self.dip_log.append('🛡 共同防御条约生效：%s 自动向 %s 宣战'
+                                            % (op.name if op else '?', p.name))
+            return True, {'broken': broken, 'target': str(target), 'auto_join': auto_join}
 
     def _ceasefire_end(self, a, b):
         """停火：结束 a、b 之间的所有战场（残兵各回各家）。返回结束的战场数"""
@@ -1477,11 +1771,13 @@ class MapGame:
         return ended
 
     def treaty_revoke(self, pid, target, kind):
-        """单方撕毁条约：kind = 'alliance'（解盟/背叛）| 'nap'（撕毁互不侵犯）。
+        """单方撕毁条约：kind = 'alliance'（解盟/背叛）| 'nap'（撕毁互不侵犯）| 'defpact'（解除共同防御）。
         撕毁互不侵犯不自动宣战（攻击仍需宣战，给对方反应时间——符合现实）"""
         with self.lock:
             pair = self._tpair(pid, target)
-            coll = self.allies if kind == 'alliance' else self.naps
+            coll = {'alliance': self.allies, 'nap': self.naps, 'defpact': self.defpacts}.get(kind)
+            if coll is None:
+                return False, '未知条约类型'
             if pair not in coll:
                 return False, '双方没有该条约'
             coll.discard(pair)

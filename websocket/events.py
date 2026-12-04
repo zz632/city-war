@@ -720,7 +720,7 @@ def _register():
             return
         ok, res = game.dip_propose(player_id, data.get('to_pid'), data.get('ptype'),
                                    data.get('give') or {}, data.get('want') or {},
-                                   data.get('note') or '')
+                                   data.get('note') or '', target=data.get('target'))
         if not ok:
             _emit('mm_error', {'message': res}, room=request.sid)
             return
@@ -752,14 +752,24 @@ def _register():
         verb = '接受' if res.get('action') == 'accepted' else '拒绝'
         _pname = lambda p: room.players[p].name if p in room.players else p
         # 条约类接受：向全房间广播
-        if res.get('action') == 'accepted' and prop['type'] in ('alliance', 'nap', 'ceasefire'):
+        if res.get('action') == 'accepted' and prop['type'] in ('alliance', 'nap', 'ceasefire', 'defpact'):
             label = {'alliance': '🤝 %s 与 %s 结成同盟' % (_pname(prop['from']), _pname(prop['to'])),
                      'nap': '📃 %s 与 %s 签署互不侵犯条约' % (_pname(prop['from']), _pname(prop['to'])),
-                     'ceasefire': '🕊 %s 与 %s 停战' % (_pname(prop['from']), _pname(prop['to']))}
+                     'ceasefire': '🕊 %s 与 %s 停战' % (_pname(prop['from']), _pname(prop['to'])),
+                     'defpact': '🛡 %s 与 %s 缔结共同防御条约' % (_pname(prop['from']), _pname(prop['to']))}
             _emit('toast_msg', {'message': label[prop['type']]}, room=room.id)
         if prop['type'] == 'tribute' and res.get('action') == 'accepted':
             _emit('toast_msg', {'message': '岁币协议生效：%s 每秒向 %s 支付 %d 元'
                                  % (_pname(prop['from']), _pname(prop['to']), prop['give']['money'])},
+                  room=room.id)
+        if prop['type'] == 'merc' and res.get('action') == 'accepted':
+            _emit('toast_msg', {'message': '🪖 雇佣兵团出发：%s 借兵 %d 给 %s（%d 秒后归还）'
+                                 % (_pname(prop['from']), prop['give']['troops'],
+                                    _pname(prop['to']), prop['term'])},
+                  room=room.id)
+        if prop['type'] == 'sanction' and res.get('action') == 'accepted':
+            _emit('toast_msg', {'message': '🚫 %s 与 %s 联合制裁 %s'
+                                 % (_pname(prop['from']), _pname(prop['to']), _pname(prop['target']))},
                   room=room.id)
         sid = _dip_sid(other)
         if sid:
@@ -809,6 +819,7 @@ def _register():
                 return
             _pname = lambda p: room.players[p].name if p in room.players else p
             msg = ('🗡 %s 与 %s 解除同盟关系' if kind == 'alliance'
+                   else '🛡 %s 与 %s 解除共同防御条约' if kind == 'defpact'
                    else '📃 %s 撕毁了与 %s 的互不侵犯条约') % (_pname(player_id), _pname(res['target']))
             _emit('toast_msg', {'message': msg}, room=room.id)
             _dip_push_view(room.id, game, [player_id, res['target']])
@@ -835,6 +846,18 @@ def _register():
         other = res['to'] if res['from'] == str(player_id) else res['from']
         _emit('toast_msg', {'message': '岁币协议已终止'}, room=room.id)
         _dip_push_view(room.id, game, [player_id, other])
+
+    @socketio.on('dip_sanction_leave')
+    def on_dip_sanction_leave(data):
+        """制裁成员单方退出"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.sanction_leave(player_id, data.get('sid'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id, res['target']])
 
     @socketio.on('dip_view_req')
     def on_dip_view_req(data):
