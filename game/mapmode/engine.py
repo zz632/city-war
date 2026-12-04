@@ -162,6 +162,9 @@ class MapGame:
         self.techshares = set()  # {(a,b) 有序对}：技术共享（战斗取双方最高研究院加成）
         self.dmz = {}            # region_i -> {'left','parties':(a,b)}：非军事区（限期内禁征兵/建堡垒/进驻）
         self.basing = {}         # region_i -> {'host','stantee'}：驻军权（客军永久驻扎，可撤销）
+        # ---- 条约 V（规则 19：秘密条约/安全保证） ----
+        self.guarantees = set()  # {(保证方, 被保证方)}：安全保证（被保证方遭宣战时保证方自动参战）
+        self.secret_treaties = set()  # {(kind,(a,b))}：秘密缔约标记（不公开广播，仅双方可见）
         self.dip_log = []       # 引擎侧外交事件广播队列（随 mm_delta 推送）
 
     # ---------- 选地 ----------
@@ -866,6 +869,8 @@ class MapGame:
                 'techshares': [list(k) for k in self.techshares],
                 'dmz': {str(k): dict(v) for k, v in self.dmz.items()},
                 'basing': {str(k): dict(v) for k, v in self.basing.items()},
+                'guarantees': [list(k) for k in self.guarantees],
+                'secret_treaties': [[k, list(pr)] for (k, pr) in self.secret_treaties],
             }
 
     @classmethod
@@ -923,6 +928,10 @@ class MapGame:
         g.techshares = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('techshares', []))
         g.dmz = {int(k): v for k, v in snap.get('dmz', {}).items()}
         g.basing = {int(k): v for k, v in snap.get('basing', {}).items()}
+        g.guarantees = set((str(a), str(b)) for a, b in snap.get('guarantees', []))
+        g.secret_treaties = set((str(k), tuple(sorted((str(a), str(b)))))
+                                for (k, ab) in snap.get('secret_treaties', [])
+                                for a, b in [ab])
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -1400,13 +1409,15 @@ class MapGame:
                 self.dip_log.append('🚫 %s 退出对 %s 的制裁' % (self.players[pid].name, tg.name if tg else '?'))
             return True, {'target': s['target']}
 
-    def dip_propose(self, pid, to_pid, ptype, give, want, note='', term=0, target=None):
+    def dip_propose(self, pid, to_pid, ptype, give, want, note='', term=0, target=None, secret=False):
         """发起外交提案。类型：
         passage=借道 trade=交易 gift=赠送 alliance=结盟 nap=互不侵犯
         ceasefire=停战/调停(交战方可附割地赔款条款) tribute=岁币 ultimatum=最后通牒
         lease=租借领土 loan=战争贷款 intel=情报交易
         defpact=共同防御 merc=雇佣兵 sanction=联合制裁(target=被制裁方)
-        econunion=经济同盟 techshare=技术共享 dmz=非军事区 basing=驻军权"""
+        econunion=经济同盟 techshare=技术共享 dmz=非军事区 basing=驻军权
+        guarantee=安全保证(from=被保证方请求, to=保证方)
+        secret=True = 秘密缔约（仅条约类：不公开广播，仅双方可见）"""
         with self.lock:
             if self.phase != 'playing' or self.paused:
                 return False, '游戏未开始或已暂停'
@@ -1420,13 +1431,14 @@ class MapGame:
                 return False, '对方不存在或已出局'
             TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
                      'ultimatum', 'lease', 'loan', 'intel', 'defpact', 'merc', 'sanction',
-                     'econunion', 'techshare', 'dmz', 'basing')
+                     'econunion', 'techshare', 'dmz', 'basing', 'guarantee')
+            SECRETABLE = ('alliance', 'nap', 'defpact', 'econunion', 'techshare', 'guarantee')
             if ptype not in TYPES:
                 return False, '未知提案类型'
             give = self._clean_side(give)
             want = self._clean_side(want)
             pair = tuple(sorted((str(pid), str(to_pid))))
-            if ptype in ('passage', 'alliance', 'nap', 'econunion', 'techshare'):
+            if ptype in ('passage', 'alliance', 'nap', 'econunion', 'techshare', 'guarantee'):
                 give = want = self._clean_side({})
                 if ptype in ('alliance', 'nap') and (pair in self.allies or pair in self.naps):
                     return False, '双方已有同盟或互不侵犯条约'
@@ -1436,6 +1448,13 @@ class MapGame:
                         return False, '双方已有该条约'
                     if pair in self.wars:
                         return False, '交战双方不能缔结该条约'
+                if ptype == 'guarantee':
+                    # 安全保证（规则 19.2）：from=被保证方请求保护，to=保证方；单向防御义务
+                    if pair in self.wars:
+                        return False, '交战双方不能缔结安全保证'
+                    for g in self.guarantees:
+                        if set(g) == {str(pid), str(to_pid)}:
+                            return False, '该安全保证已存在'
             elif ptype == 'ceasefire':
                 # 停战/和平条约（规则 17.1）：from 与 to 交战时可附割地赔款条款（原子生效）；
                 # from 为第三方 = 调停，不允许条款
@@ -1576,6 +1595,8 @@ class MapGame:
             prop = {'id': self.next_prop_id, 'type': ptype, 'from': str(pid), 'to': str(to_pid),
                     'give': give, 'want': want, 'note': str(note)[:100], 'ts': time.time(),
                     'term': int(term)}
+            if ptype in SECRETABLE and secret:
+                prop['secret'] = True
             if ptype == 'sanction':
                 prop['target'] = str(target)
             if ptype == 'ultimatum':
@@ -1605,11 +1626,21 @@ class MapGame:
             if prop['type'] in ('alliance', 'nap'):
                 pair = tuple(sorted((prop['from'], prop['to'])))
                 (self.allies if prop['type'] == 'alliance' else self.naps).add(pair)
+                if prop.get('secret'):
+                    self.secret_treaties.add((prop['type'], pair))
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
-            if prop['type'] in ('econunion', 'techshare'):
+            if prop['type'] in ('econunion', 'techshare', 'guarantee'):
                 pair = tuple(sorted((prop['from'], prop['to'])))
-                (self.econunions if prop['type'] == 'econunion' else self.techshares).add(pair)
+                if prop['type'] == 'econunion':
+                    self.econunions.add(pair)
+                elif prop['type'] == 'techshare':
+                    self.techshares.add(pair)
+                else:
+                    # 安全保证：from=被保证方，to=保证方（方向性条约）
+                    self.guarantees.add((prop['to'], prop['from']))
+                if prop.get('secret'):
+                    self.secret_treaties.add((prop['type'], pair))
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
             if prop['type'] == 'dmz':
@@ -1673,6 +1704,8 @@ class MapGame:
             if prop['type'] == 'defpact':
                 pair = tuple(sorted((prop['from'], prop['to'])))
                 self.defpacts.add(pair)
+                if prop.get('secret'):
+                    self.secret_treaties.add((prop['type'], pair))
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
             if prop['type'] == 'merc':
@@ -1960,6 +1993,8 @@ class MapGame:
         self.dmz = {i: v for i, v in self.dmz.items() if sp not in v['parties']}
         self.basing = {i: v for i, v in self.basing.items()
                        if v['host'] != sp and v['stantee'] != sp}
+        self.guarantees = {g for g in self.guarantees if sp not in g}
+        self.secret_treaties = {(k, pr) for (k, pr) in self.secret_treaties if sp not in pr}
 
     def drain_dip_log(self):
         """取出引擎侧外交事件广播（events 层调 toast 推全房间）"""
@@ -2043,17 +2078,35 @@ class MapGame:
             my_parked = [{'army_id': a['id'], 'region': a['path'][-1], 'troops': int(a['troops'])}
                          for a in self.armies if a.get('parked') and str(a['pid']) == me]
             my_parked.sort(key=lambda x: x['army_id'])
+
+            def _tlist(kind, coll):
+                out = []
+                for pr in coll:
+                    if me in pr:
+                        other = pr[0] if pr[1] == me else pr[1]
+                        out.append({'pid': other,
+                                    'secret': (kind, tuple(sorted(pr))) in self.secret_treaties})
+                out.sort(key=lambda x: x['pid'])
+                return out
+            my_guar = []
+            for g in self.guarantees:
+                if me in g:
+                    my_guar.append({'dir': 'out' if g[0] == me else 'in',
+                                    'other': g[1] if g[0] == me else g[0],
+                                    'secret': ('guarantee', tuple(sorted(g))) in self.secret_treaties})
+            my_guar.sort(key=lambda x: x['other'])
             return {'proposals': props, 'passage_in': pin, 'passage_out': pout,
                     'wars': [b for (a, b) in _named(self.wars)],
-                    'allies': [b for (a, b) in _named(self.allies)],
-                    'naps': [b for (a, b) in _named(self.naps)],
-                    'defpacts': [b for (a, b) in _named(self.defpacts)],
+                    'allies': _tlist('alliance', self.allies),
+                    'naps': _tlist('nap', self.naps),
+                    'defpacts': _tlist('defpact', self.defpacts),
                     'tributes': trib, 'leases': my_leases,
                     'loans': my_loans, 'intel': my_intel,
                     'sanctions': my_sanctions, 'mercs': my_mercs,
-                    'econunions': [b for (a, b) in _named(self.econunions)],
-                    'techshares': [b for (a, b) in _named(self.techshares)],
-                    'dmz': my_dmz, 'basing': my_basing, 'parked': my_parked}
+                    'econunions': _tlist('econunion', self.econunions),
+                    'techshares': _tlist('techshare', self.techshares),
+                    'dmz': my_dmz, 'basing': my_basing, 'parked': my_parked,
+                    'guarantees': my_guar}
 
     # ---------- 条约：宣战 / 停战 / 撕毁（规则 14） ----------
     @staticmethod
@@ -2085,6 +2138,7 @@ class MapGame:
                 return False, '对方不存在或已出局'
             pair = self._tpair(pid, target)
             broken = []
+            auto_join = []
             if pair in self.allies:
                 self.allies.discard(pair)
                 broken.append('alliance')
@@ -2100,7 +2154,23 @@ class MapGame:
             if pair in self.techshares:
                 self.techshares.discard(pair)
                 broken.append('techshare')
+            for kind in broken:
+                self.secret_treaties.discard((kind, pair))
+            # 对安全保证对象宣战 = 保证作废（保证方不再保护侵略自己的国家）
+            for g in list(self.guarantees):
+                if set(g) == {str(pid), str(target)}:
+                    self.guarantees.discard(g)
+                    self.secret_treaties.discard(('guarantee', pair))
             self.wars.add(pair)
+            # 安全保证（规则 19.2）：被保证方遭宣战 → 保证方自动对其宣战参战（防御性）
+            for g in list(self.guarantees):
+                if g[1] == str(target) and g[0] != str(pid) \
+                        and self._tpair(pid, g[0]) not in self.wars:
+                    self.wars.add(self._tpair(pid, g[0]))
+                    auto_join.append(g[0])
+                    gp = self.players.get(g[0])
+                    self.dip_log.append('🛡 安全保证生效：%s 自动向 %s 宣战（保证 %s）'
+                                        % (gp.name if gp else '?', p.name, q.name))
             # 驻军权（规则 18.4）：双方开战 → 驻军权作废，客军立即撤离
             for ri in list(self.basing.keys()):
                 b = self.basing[ri]
@@ -2113,7 +2183,6 @@ class MapGame:
                                         % (st.name if st else '?', rn,
                                            '（就地解散）' if gone else ''))
             # 共同防御（规则 17.2）：被侵略方的共同防御盟友自动参战（防御性宣战不再连锁）
-            auto_join = []
             for dp in list(self.defpacts):
                 if str(target) in dp:
                     other = dp[0] if dp[1] == str(target) else dp[1]
@@ -2159,9 +2228,18 @@ class MapGame:
 
     def treaty_revoke(self, pid, target, kind):
         """单方撕毁条约：kind = 'alliance'（解盟/背叛）| 'nap'（撕毁互不侵犯）| 'defpact'（解除共同防御）
-        | 'econunion'（退出经济同盟）| 'techshare'（终止技术共享）。
+        | 'econunion'（退出经济同盟）| 'techshare'（终止技术共享）| 'guarantee'（撤销/放弃安全保证）。
         撕毁互不侵犯不自动宣战（攻击仍需宣战，给对方反应时间——符合现实）"""
         with self.lock:
+            if kind == 'guarantee':
+                # 保证条约有方向：(保证方, 被保证方)，双方任一方均可废除
+                key = next((g for g in self.guarantees
+                            if str(pid) in g and str(target) in g), None)
+                if not key:
+                    return False, '双方没有该条约'
+                self.guarantees.discard(key)
+                self.secret_treaties.discard((kind, tuple(sorted(key))))
+                return True, {'kind': kind, 'target': str(target)}
             pair = self._tpair(pid, target)
             coll = {'alliance': self.allies, 'nap': self.naps, 'defpact': self.defpacts,
                     'econunion': self.econunions, 'techshare': self.techshares}.get(kind)
@@ -2170,6 +2248,7 @@ class MapGame:
             if pair not in coll:
                 return False, '双方没有该条约'
             coll.discard(pair)
+            self.secret_treaties.discard((kind, pair))
             return True, {'kind': kind, 'target': str(target)}
 
     def tribute_stop(self, pid, tid):

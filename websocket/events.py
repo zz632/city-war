@@ -720,7 +720,8 @@ def _register():
             return
         ok, res = game.dip_propose(player_id, data.get('to_pid'), data.get('ptype'),
                                    data.get('give') or {}, data.get('want') or {},
-                                   data.get('note') or '', target=data.get('target'))
+                                   data.get('note') or '', target=data.get('target'),
+                                   secret=bool(data.get('secret')))
         if not ok:
             _emit('mm_error', {'message': res}, room=request.sid)
             return
@@ -751,10 +752,18 @@ def _register():
                     socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False), room=sid)
         verb = '接受' if res.get('action') == 'accepted' else '拒绝'
         _pname = lambda p: room.players[p].name if p in room.players else p
-        # 条约类接受：向全房间广播
-        if res.get('action') == 'accepted' and prop['type'] in (
+        # 条约类接受：向全房间广播（秘密条约除外——只通知双方）
+        _SECRETABLE = ('alliance', 'nap', 'defpact', 'econunion', 'techshare', 'guarantee')
+        if res.get('action') == 'accepted' and prop.get('secret') \
+                and prop['type'] in _SECRETABLE:
+            for pid2 in {player_id, other}:
+                sid2 = _dip_sid(pid2)
+                if sid2:
+                    _emit('toast_msg', {'message': '🔒 秘密条约已缔结（不公开广播，仅双方可见）'},
+                          room=sid2)
+        elif res.get('action') == 'accepted' and prop['type'] in (
                 'alliance', 'nap', 'ceasefire', 'defpact',
-                'econunion', 'techshare', 'dmz', 'basing'):
+                'econunion', 'techshare', 'dmz', 'basing', 'guarantee'):
             label = {'alliance': '🤝 %s 与 %s 结成同盟' % (_pname(prop['from']), _pname(prop['to'])),
                      'nap': '📃 %s 与 %s 签署互不侵犯条约' % (_pname(prop['from']), _pname(prop['to'])),
                      'ceasefire': '🕊 %s 与 %s 停战' % (_pname(prop['from']), _pname(prop['to'])),
@@ -766,7 +775,9 @@ def _register():
                      'dmz': '🚧 %s 与 %s 设立非军事区（地块#%s）'
                             % (_pname(prop['from']), _pname(prop['to']), prop['give'].get('region')),
                      'basing': '🎖 %s 授予 %s 驻军权（地块#%s）'
-                               % (_pname(prop['from']), _pname(prop['to']), prop['give'].get('region'))}
+                               % (_pname(prop['from']), _pname(prop['to']), prop['give'].get('region')),
+                     'guarantee': '🛡 %s 获得 %s 的安全保证（遭宣战时自动参战）'
+                                  % (_pname(prop['from']), _pname(prop['to']))}
             _emit('toast_msg', {'message': label[prop['type']]}, room=room.id)
         if prop['type'] == 'tribute' and res.get('action') == 'accepted':
             _emit('toast_msg', {'message': '岁币协议生效：%s 每秒向 %s 支付 %d 元'
@@ -802,7 +813,9 @@ def _register():
         elif 'nap' in res['broken']:
             msg = '🗡 %s 撕毁互不侵犯条约，向 %s 宣战！' % (_pname(player_id), _pname(res['target']))
         _emit('toast_msg', {'message': msg}, room=room.id)
-        _dip_push_view(room.id, game, [player_id, res['target']])
+        # 自动参战者（共同防御/安全保证）也要同步外交视图
+        push = [player_id, res['target']] + [str(a) for a in res.get('auto_join', [])]
+        _dip_push_view(room.id, game, push)
 
     @socketio.on('dip_cancel')
     def on_dip_cancel(data):
@@ -828,9 +841,13 @@ def _register():
                 _emit('mm_error', {'message': res}, room=request.sid)
                 return
             _pname = lambda p: room.players[p].name if p in room.players else p
-            msg = ('🗡 %s 与 %s 解除同盟关系' if kind == 'alliance'
-                   else '🛡 %s 与 %s 解除共同防御条约' if kind == 'defpact'
-                   else '📃 %s 撕毁了与 %s 的互不侵犯条约') % (_pname(player_id), _pname(res['target']))
+            _rev_map = {'alliance': '🤝 %s 与 %s 解除同盟关系',
+                        'defpact': '🛡 %s 与 %s 解除共同防御条约',
+                        'econunion': '💠 %s 退出了与 %s 的经济同盟',
+                        'techshare': '🔬 %s 终止了与 %s 的技术共享',
+                        'guarantee': '🛡 %s 与 %s 解除安全保证',
+                        'nap': '📃 %s 撕毁了与 %s 的互不侵犯条约'}
+            msg = _rev_map.get(kind, _rev_map['nap']) % (_pname(player_id), _pname(res['target']))
             _emit('toast_msg', {'message': msg}, room=room.id)
             _dip_push_view(room.id, game, [player_id, res['target']])
             return
