@@ -752,11 +752,21 @@ def _register():
         verb = '接受' if res.get('action') == 'accepted' else '拒绝'
         _pname = lambda p: room.players[p].name if p in room.players else p
         # 条约类接受：向全房间广播
-        if res.get('action') == 'accepted' and prop['type'] in ('alliance', 'nap', 'ceasefire', 'defpact'):
+        if res.get('action') == 'accepted' and prop['type'] in (
+                'alliance', 'nap', 'ceasefire', 'defpact',
+                'econunion', 'techshare', 'dmz', 'basing'):
             label = {'alliance': '🤝 %s 与 %s 结成同盟' % (_pname(prop['from']), _pname(prop['to'])),
                      'nap': '📃 %s 与 %s 签署互不侵犯条约' % (_pname(prop['from']), _pname(prop['to'])),
                      'ceasefire': '🕊 %s 与 %s 停战' % (_pname(prop['from']), _pname(prop['to'])),
-                     'defpact': '🛡 %s 与 %s 缔结共同防御条约' % (_pname(prop['from']), _pname(prop['to']))}
+                     'defpact': '🛡 %s 与 %s 缔结共同防御条约' % (_pname(prop['from']), _pname(prop['to'])),
+                     'econunion': '💠 %s 与 %s 缔结经济同盟（收入 +15%%）'
+                                  % (_pname(prop['from']), _pname(prop['to'])),
+                     'techshare': '🔬 %s 与 %s 达成技术共享（战斗取双方最高研究院加成）'
+                                  % (_pname(prop['from']), _pname(prop['to'])),
+                     'dmz': '🚧 %s 与 %s 设立非军事区（地块#%s）'
+                            % (_pname(prop['from']), _pname(prop['to']), prop['give'].get('region')),
+                     'basing': '🎖 %s 授予 %s 驻军权（地块#%s）'
+                               % (_pname(prop['from']), _pname(prop['to']), prop['give'].get('region'))}
             _emit('toast_msg', {'message': label[prop['type']]}, room=room.id)
         if prop['type'] == 'tribute' and res.get('action') == 'accepted':
             _emit('toast_msg', {'message': '岁币协议生效：%s 每秒向 %s 支付 %d 元'
@@ -865,6 +875,51 @@ def _register():
         if not game:
             return
         _dip_push_view(room.id, game, [player_id])
+
+    @socketio.on('dip_base_march')
+    def on_dip_base_march(data):
+        """驻军权：客军从驻扎地出击"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.base_march(player_id, data.get('army_id'), data.get('to_i'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id])
+        sid = _dip_sid(player_id)
+        if sid:
+            socketio.emit('mm_state', _mm_full_state(room, game, player_id, with_world=False),
+                          room=sid)
+
+    @socketio.on('dip_base_leave')
+    def on_dip_base_leave(data):
+        """驻军权：客军撤离驻扎地返家"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.base_leave(player_id, data.get('army_id'), data.get('to_i'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id])
+
+    @socketio.on('dip_base_revoke')
+    def on_dip_base_revoke(data):
+        """驻军权：授权方撤销（客军立即撤离）"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.basing_revoke(player_id, data.get('region'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _dip_push_view(room.id, game, [player_id, res['stantee']])
+        for pid2 in {player_id, res['stantee']}:
+            sid = _dip_sid(pid2)
+            if sid:
+                socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False),
+                              room=sid)
 
     # ---- 外交聊天（规则 12：公开频道外新增私聊/群聊，MongoDB 持久化） ----
 

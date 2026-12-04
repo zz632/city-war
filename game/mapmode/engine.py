@@ -29,6 +29,7 @@ PEACE_SECONDS = 300              # 开局保护期：300 秒内禁止向他人�
 MILITIA_PCT = 0.05               # 民兵：守军为 0 时守方等效兵力 = 人口 × 5%（杜绝兵不血刃）
 SANCTION_PCT_PER_MEMBER = 0.15   # 联合制裁：每成员削减目标 15% 收入
 SANCTION_PCT_CAP = 0.5           # 联合制裁：收入削减上限 50%
+ECON_UNION_INCOME_BONUS = 0.15   # 经济同盟：每盟友 +15% 收入（真实经济共同体）
 
 # 建筑（名称/各等级花费/建造秒数(已减半)/效果）
 BUILDINGS = {
@@ -156,6 +157,11 @@ class MapGame:
         self.mercs = {}         # army_id -> {'orig','hirer','home','dst','troops','left','grace'}：雇佣兵（到期撤军）
         self.sanctions = {}     # id -> {'members':{pid:rate},'target','left'}：联合制裁（按秒出资烧钱）
         self.next_sanction_id = 1
+        # ---- 条约 IV（规则 18：经济同盟/技术共享/非军事区/驻军权） ----
+        self.econunions = set()  # {(a,b) 有序对}：经济同盟（成员收入 +15%/盟友）
+        self.techshares = set()  # {(a,b) 有序对}：技术共享（战斗取双方最高研究院加成）
+        self.dmz = {}            # region_i -> {'left','parties':(a,b)}：非军事区（限期内禁征兵/建堡垒/进驻）
+        self.basing = {}         # region_i -> {'host','stantee'}：驻军权（客军永久驻扎，可撤销）
         self.dip_log = []       # 引擎侧外交事件广播队列（随 mm_delta 推送）
 
     # ---------- 选地 ----------
@@ -314,8 +320,29 @@ class MapGame:
     def _income_mult(self, pid):
         return LAB_INCOME_MULT[self._lab_level(pid)]
 
+    def _econ_mult(self, pid):
+        """经济同盟收入倍率：每个在盟伙伴 +15%（伙伴出局则失效）"""
+        m = 1.0
+        sp = str(pid)
+        for pr in self.econunions:
+            if sp in pr:
+                other = pr[0] if pr[1] == sp else pr[1]
+                op = self.players.get(other)
+                if op and op.alive:
+                    m += ECON_UNION_INCOME_BONUS
+        return m
+
     def _combat_bonus(self, pid):
-        return LAB_COMBAT_BONUS[self._lab_level(pid)]
+        """研究院战斗力加成；技术共享条约下取双方最高研究院等级（科技援助）"""
+        bonus = LAB_COMBAT_BONUS[self._lab_level(pid)]
+        sp = str(pid)
+        for pr in self.techshares:
+            if sp in pr:
+                other = pr[0] if pr[1] == sp else pr[1]
+                op = self.players.get(other)
+                if op and op.alive:
+                    bonus = max(bonus, LAB_COMBAT_BONUS[self._lab_level(other)])
+        return bonus
 
     # ---------- 殖民 ----------
     def colonize(self, pid, region_i):
@@ -366,6 +393,8 @@ class MapGame:
                 return False, '不是你的地块'
             if r['conquest']:
                 return False, '攻占得来的地块不能征兵'
+            if int(region_i) in self.dmz:
+                return False, '非军事区内禁止征兵'
             count = int(count)
             if count <= 0:
                 return False, '数量无效'
@@ -397,6 +426,8 @@ class MapGame:
             cur = r['b'].get(btype, 0)
             if cur >= spec['max']:
                 return False, '该设施已满级'
+            if btype == 'fort' and int(region_i) in self.dmz:
+                return False, '非军事区内禁止修建堡垒'
             nxt = cur + 1
             cost = spec['cost'][nxt - 1]
             if p.money < cost:
@@ -526,7 +557,7 @@ class MapGame:
                 # 收入：人口/600 × 工厂倍率 × 研究院倍率
                 fac = FACTORY_INCOME_PER_MIN[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.1
                 owner.money += r['pop'] / INCOME_DIVISOR * (fac / 0.1) * self._income_mult(r['owner']) \
-                    * (1.0 - self._sanction_pct(r['owner'])) * dt
+                    * self._econ_mult(r['owner']) * (1.0 - self._sanction_pct(r['owner'])) * dt
                 # 农场：每分钟持续加人口
                 farm = r['b'].get('farm', 0)
                 if farm:
@@ -694,6 +725,36 @@ class MapGame:
                     self.dip_log.append('🚫 对 %s 的联合制裁到期结束' % (tg.name if tg else '?'))
                     dirty_players.add(s['target'])
 
+            # 1i) 条约 IV：非军事区到期/失效；驻军权失效（地块易主/双方开战/一方出局）
+            for ri in list(self.dmz.keys()):
+                dz = self.dmz[ri]
+                dz['left'] -= dt
+                r = self.regions.get(ri)
+                owner_ok = r is not None and r['owner'] in dz['parties']
+                parties_ok = all(self.players.get(p) and self.players[p].alive
+                                 for p in dz['parties'])
+                if dz['left'] <= 0 or not owner_ok or not parties_ok:
+                    del self.dmz[ri]
+                    rn = mdata.get(ri).get('n', ri) if mdata.get(ri) else ri
+                    if dz['left'] <= 0:
+                        self.dip_log.append('🚧 非军事区解除：%s 恢复正常状态' % rn)
+                    else:
+                        self.dip_log.append('🚧 %s 的非军事区失效（地块易主或缔约方出局）' % rn)
+            for ri in list(self.basing.keys()):
+                b = self.basing[ri]
+                r = self.regions.get(ri)
+                host = self.players.get(b['host'])
+                st = self.players.get(b['stantee'])
+                if (r is None or r['owner'] != b['host'] or not host or not host.alive
+                        or not st or not st.alive
+                        or self._tpair(b['host'], b['stantee']) in self.wars):
+                    del self.basing[ri]
+                    gone = self._recall_parked_at(ri, b['stantee'])
+                    rn = mdata.get(ri).get('n', ri) if mdata.get(ri) else ri
+                    sn = st.name if st else '?'
+                    self.dip_log.append('🎖 驻军权失效：%s 的驻军撤离 %s%s'
+                                        % (sn, rn, '（无路可回，就地解散）' if gone else ''))
+
             # 2) 行军（海陆分段速度：陆 83km/s，海 166km/s）+ 行军兵耗（规则 4.2：无营地减半）
             arrived = []
             for a in self.armies:
@@ -703,6 +764,8 @@ class MapGame:
                     if op.money < 0:
                         op.money = 0
                     dirty_players.add(a['pid'])
+                if a.get('parked'):
+                    continue   # 驻军权：客军驻扎在授权方地块，原地待命
                 remain = dt
                 while remain > 1e-9 and a['pos_km'] < a['total_km']:
                     speed = self._speed_at(a)
@@ -799,6 +862,10 @@ class MapGame:
                 'mercs': {str(k): dict(v) for k, v in self.mercs.items()},
                 'sanctions': {str(k): dict(v) for k, v in self.sanctions.items()},
                 'next_sanction_id': self.next_sanction_id,
+                'econunions': [list(k) for k in self.econunions],
+                'techshares': [list(k) for k in self.techshares],
+                'dmz': {str(k): dict(v) for k, v in self.dmz.items()},
+                'basing': {str(k): dict(v) for k, v in self.basing.items()},
             }
 
     @classmethod
@@ -852,6 +919,10 @@ class MapGame:
         g.mercs = {int(k): v for k, v in snap.get('mercs', {}).items()}
         g.sanctions = {int(k): v for k, v in snap.get('sanctions', {}).items()}
         g.next_sanction_id = snap.get('next_sanction_id', 1)
+        g.econunions = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('econunions', []))
+        g.techshares = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('techshares', []))
+        g.dmz = {int(k): v for k, v in snap.get('dmz', {}).items()}
+        g.basing = {int(k): v for k, v in snap.get('basing', {}).items()}
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -925,11 +996,38 @@ class MapGame:
 
     def _army_arrive(self, army, dirty_regions):
         """军队抵达目的地：
+        - 非军事区（缔约双方军队）→ 原路调回
+        - 驻军权地块（客军）→ 原地驻扎（不并入守军）
         - 无人且无驻军 → 驻扎
         - 己方地 → 并入驻军
         - 无主地有他人驻军 / 敌方占领地 → 开战"""
         i = army['path'][-1]
         dirty_regions.add(i)
+        # 非军事区（规则 18.3）：缔约双方军队到达即被拒，原路调回
+        dz = self.dmz.get(i)
+        if dz and str(army['pid']) in dz['parties']:
+            self._turn_back_army(army)
+            self.armies.append(army)
+            rn = mdata.get(i).get('n', i) if mdata.get(i) else i
+            self.dip_log.append('🚧 %s 的军队被非军事区（%s）拒之门外，原路调回'
+                                % (self.players[army['pid']].name, rn))
+            return
+        # 驻军权（规则 18.4）：客军到达授权方地块 → 原地驻扎（保留为独立军队，不参与防守）
+        b = self.basing.get(i)
+        if b and b['stantee'] == str(army['pid']) and b['host'] != str(army['pid']):
+            r0 = self.regions.get(i)
+            if r0 is not None and r0['owner'] == b['host'] \
+                    and self._tpair(b['host'], b['stantee']) not in self.wars:
+                army['parked'] = True
+                self.armies.append(army)
+                return
+            # 授权已失效：原路调回
+            del self.basing[i]
+            self._turn_back_army(army)
+            self.armies.append(army)
+            self.dip_log.append('🎖 驻军权已失效，%s 的军队原路调回'
+                                % self.players[army['pid']].name)
+            return
         r = self.regions.get(i)
         if r is None:
             meta = mdata.get(i)
@@ -1184,23 +1282,77 @@ class MapGame:
             })
             self.next_army_id += 1
 
-    def _merc_recall_in_transit(self, army, mc, dirty_players):
-        """雇佣兵仍在途：镜像已走路段，原路调回原主 home（军团易主为原主）"""
+    def _turn_back_army(self, army):
+        """军队原路调回：镜像已走路段（不改变归属，原地调头返程）"""
         legs, path, pos = army['legs'], army['path'], army['pos_km']
-        cum = 0.0
-        idx, prog = len(legs) - 1, legs[-1]['km'] if legs else 0.0
-        for k, l in enumerate(legs):
-            if cum + l['km'] > pos:
-                idx, prog = k, pos - cum
-                break
-            cum += l['km']
-        army['pid'] = mc['orig']
-        army['path'] = list(reversed(path[:idx + 1]))
-        army['legs'] = [{'mode': legs[idx]['mode'], 'km': prog}] \
-            + [{'mode': legs[k]['mode'], 'km': legs[k]['km']} for k in range(idx - 1, -1, -1)]
+        if legs and pos >= army['total_km']:
+            # 已抵达终点：整段原路调回
+            army['path'] = list(reversed(path))
+            army['legs'] = [dict(l) for l in reversed(legs)]
+        else:
+            cum = 0.0
+            idx, prog = len(legs) - 1, legs[-1]['km'] if legs else 0.0
+            for k, l in enumerate(legs):
+                if cum + l['km'] > pos:
+                    idx, prog = k, pos - cum
+                    break
+                cum += l['km']
+            army['path'] = list(reversed(path[:idx + 1]))
+            army['legs'] = [{'mode': legs[idx]['mode'], 'km': prog}] \
+                + [{'mode': legs[k]['mode'], 'km': legs[k]['km']} for k in range(idx - 1, -1, -1)]
         army['pos_km'] = 0.0
-        army['total_km'] = prog + sum(l['km'] for l in army['legs'][1:])
+        army['total_km'] = sum(l['km'] for l in army['legs'])
+
+    def _merc_recall_in_transit(self, army, mc, dirty_players):
+        """雇佣兵仍在途：原路调回原主 home（军团易主为原主）"""
+        self._turn_back_army(army)
+        army['pid'] = mc['orig']
         dirty_players.add(mc['orig'])
+
+    def _recall_parked_at(self, ri, stantee):
+        """驻军权失效：召回驻扎在 ri 的客军（撤回本国领地；无路可回则就地解散）。
+        返回是否有军队被解散"""
+        dissolved = False
+        for a in list(self.armies):
+            if a.get('parked') and a['path'][-1] == ri and str(a['pid']) == str(stantee):
+                if self._parked_go_home(a):
+                    dissolved = True
+        return dissolved
+
+    def _parked_go_home(self, army):
+        """驻扎军队撤回本国任一领地（优先原出发地）。返回 True=已就地解散"""
+        pid = army['pid']
+        from_i = army['path'][-1]
+        home = None
+        if army['path'][0] != from_i \
+                and self.regions.get(army['path'][0], {}).get('owner') == pid:
+            home = army['path'][0]   # 原出发地仍是本国领土
+        else:
+            homes = self._player_regions(pid)
+            if homes:
+                home = min(homes, key=lambda i: mdata.segment_km(from_i, i))
+        if home is None:
+            self.armies.remove(army)
+            return True
+        blocked = {j for j, rr in self.regions.items()
+                   if rr['owner'] is not None and rr['owner'] != pid
+                   and not self._can_pass(rr['owner'], pid)}
+        path = mdata.find_path(from_i, home, blocked)
+        if path:
+            legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
+                    for k in range(len(path) - 1)]
+        elif self.regions.get(from_i, {}).get('b', {}).get('port'):
+            path = [from_i, home]
+            legs = [{'mode': 'sea', 'km': mdata.segment_km(from_i, home)}]
+        else:
+            self.armies.remove(army)
+            return True
+        army['parked'] = False
+        army['path'] = path
+        army['legs'] = legs
+        army['pos_km'] = 0.0
+        army['total_km'] = sum(l['km'] for l in legs)
+        return False
 
     def _merc_recall_from_region(self, ri, orig, home, troops):
         """雇佣兵已并入驻地：从 ri 抽 troops 兵按路返家 home。返回 (ok, err)"""
@@ -1253,7 +1405,8 @@ class MapGame:
         passage=借道 trade=交易 gift=赠送 alliance=结盟 nap=互不侵犯
         ceasefire=停战/调停(交战方可附割地赔款条款) tribute=岁币 ultimatum=最后通牒
         lease=租借领土 loan=战争贷款 intel=情报交易
-        defpact=共同防御 merc=雇佣兵 sanction=联合制裁(target=被制裁方)"""
+        defpact=共同防御 merc=雇佣兵 sanction=联合制裁(target=被制裁方)
+        econunion=经济同盟 techshare=技术共享 dmz=非军事区 basing=驻军权"""
         with self.lock:
             if self.phase != 'playing' or self.paused:
                 return False, '游戏未开始或已暂停'
@@ -1266,16 +1419,23 @@ class MapGame:
             if not q or not q.alive:
                 return False, '对方不存在或已出局'
             TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
-                     'ultimatum', 'lease', 'loan', 'intel', 'defpact', 'merc', 'sanction')
+                     'ultimatum', 'lease', 'loan', 'intel', 'defpact', 'merc', 'sanction',
+                     'econunion', 'techshare', 'dmz', 'basing')
             if ptype not in TYPES:
                 return False, '未知提案类型'
             give = self._clean_side(give)
             want = self._clean_side(want)
             pair = tuple(sorted((str(pid), str(to_pid))))
-            if ptype in ('passage', 'alliance', 'nap'):
+            if ptype in ('passage', 'alliance', 'nap', 'econunion', 'techshare'):
                 give = want = self._clean_side({})
                 if ptype in ('alliance', 'nap') and (pair in self.allies or pair in self.naps):
                     return False, '双方已有同盟或互不侵犯条约'
+                if ptype in ('econunion', 'techshare'):
+                    coll = self.econunions if ptype == 'econunion' else self.techshares
+                    if pair in coll:
+                        return False, '双方已有该条约'
+                    if pair in self.wars:
+                        return False, '交战双方不能缔结该条约'
             elif ptype == 'ceasefire':
                 # 停战/和平条约（规则 17.1）：from 与 to 交战时可附割地赔款条款（原子生效）；
                 # from 为第三方 = 调停，不允许条款
@@ -1331,6 +1491,33 @@ class MapGame:
                 term = int(term or 0)
                 if term <= 0 or term > 86400:
                     return False, '制裁时长需在 1~86400 秒'
+            elif ptype == 'dmz':
+                # 非军事区（规则 18.3）：give.region=地块（须为双方之一领土），term=持续秒数
+                if give['region'] is None:
+                    return False, '必须指定非军事区地块'
+                r = self.regions.get(give['region'])
+                if not r or r['owner'] not in (str(pid), str(to_pid)):
+                    return False, '非军事区地块必须属于双方之一'
+                if give['region'] in self.battles:
+                    return False, '该地块交战中，无法设为非军事区'
+                if give['region'] in self.dmz:
+                    return False, '该地块已是非军事区'
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '非军事区持续时长需在 1~86400 秒'
+            elif ptype == 'basing':
+                # 驻军权（规则 18.4）：give.region=授权方地块（无期限可撤销），want.money=可选一次性租金
+                if give['region'] is None:
+                    return False, '必须指定驻军地块'
+                r = self.regions.get(give['region'])
+                if not r or r['owner'] != str(pid):
+                    return False, '驻军地块必须属于你（授权方）'
+                if give['region'] in self.battles:
+                    return False, '该地块交战中，无法授予驻军权'
+                if give['region'] in self.basing:
+                    return False, '该地块已有驻军权'
+                if want['money'] < 0 or want['troops'] or want['region'] is not None:
+                    return False, '租金只能是资金'
             elif ptype == 'tribute':
                 if give['money'] <= 0:
                     return False, '岁币金额必须大于 0'
@@ -1420,6 +1607,41 @@ class MapGame:
                 (self.allies if prop['type'] == 'alliance' else self.naps).add(pair)
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] in ('econunion', 'techshare'):
+                pair = tuple(sorted((prop['from'], prop['to'])))
+                (self.econunions if prop['type'] == 'econunion' else self.techshares).add(pair)
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'dmz':
+                # 非军事区生效：现有驻军就地解散，限期内双方禁征兵/建堡垒/进驻
+                ri = prop['give']['region']
+                r = self.regions.get(ri)
+                if not r or r['owner'] not in (prop['from'], prop['to']) or ri in self.battles:
+                    return False, '条件已变化（地块易主或交战中）'
+                self.dmz[ri] = {'left': float(prop['term']),
+                                'parties': tuple(sorted((prop['from'], prop['to'])))}
+                if r['troops'] > 0:
+                    r['troops'] = 0
+                    self.pending_regions.add(ri)
+                    rn = mdata.get(ri).get('n', ri) if mdata.get(ri) else ri
+                    self.dip_log.append('🚧 非军事区生效：%s 现有驻军就地解散' % rn)
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'region': ri}
+            if prop['type'] == 'basing':
+                # 驻军权生效：租金一次付清，客军此后可在授权方地块驻扎/出击
+                ri = prop['give']['region']
+                r = self.regions.get(ri)
+                if not r or r['owner'] != prop['from'] or ri in self.battles:
+                    return False, '条件已变化（地块易主或交战中）'
+                if prop['want']['money'] > 0:
+                    tp2 = self.players[prop['to']]
+                    if tp2.money < prop['want']['money']:
+                        return False, '应答方资金不足'
+                    tp2.money -= prop['want']['money']
+                    self.players[prop['from']].money += prop['want']['money']
+                self.basing[ri] = {'host': prop['from'], 'stantee': prop['to']}
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'region': ri}
             if prop['type'] == 'ceasefire':
                 # 停战/和平条约（规则 17.1）：先验条款 → 结束战争 → 条款原子生效（割地赔款无法赖账）
                 dirty = set()
@@ -1583,6 +1805,133 @@ class MapGame:
             self.passage.discard(key)
             return True, key
 
+    # ---------- 驻军权（规则 18.4）：出击 / 撤离 / 撤销 ----------
+    def base_march(self, pid, army_id, to_i):
+        """客军出击：以驻扎地为起点向外行军（军队仍归客军所有）"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            p = self.players.get(pid)
+            if not p or not p.alive:
+                return False, '玩家不存在'
+            a = next((x for x in self.armies
+                      if x['id'] == int(army_id) and str(x['pid']) == str(pid)), None)
+            if not a or not a.get('parked'):
+                return False, '没有你的驻扎军队'
+            from_i = a['path'][-1]
+            b = self.basing.get(from_i)
+            if not b or b['stantee'] != str(pid):
+                return False, '驻军权已失效'
+            to_i = int(to_i)
+            if to_i == from_i:
+                return False, '目的地与驻地相同'
+            if not mdata.exists(to_i):
+                return False, '目的地不存在'
+            dst = self.regions.get(to_i)
+            if dst and self._is_enemy_target(dst, pid):
+                if self.sec < PEACE_SECONDS:
+                    return False, '开局保护期（剩 %d 秒），禁止攻击玩家' % int(PEACE_SECONDS - self.sec)
+                q = str(dst['owner']) if dst['owner'] is not None else str(dst['garrison'])
+                pair = self._tpair(pid, q)
+                if pair in self.allies:
+                    return False, '对方是你的同盟（盟友不可攻击）'
+                if pair in self.naps:
+                    return False, '受互不侵犯条约保护'
+                if pair not in self.wars:
+                    return False, '尚未对其宣战'
+            blocked = {j for j, rr in self.regions.items()
+                       if rr['owner'] is not None and rr['owner'] != pid
+                       and not self._can_pass(rr['owner'], pid)}
+            path = mdata.find_path(from_i, to_i, blocked)
+            if path:
+                legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
+                        for k in range(len(path) - 1)]
+            elif self.regions.get(from_i, {}).get('b', {}).get('port'):
+                path = [from_i, to_i]
+                legs = [{'mode': 'sea', 'km': mdata.segment_km(from_i, to_i)}]
+            else:
+                return False, '无陆路可达，且驻地未建港口'
+            a['parked'] = False
+            a['path'] = path
+            a['legs'] = legs
+            a['pos_km'] = 0.0
+            a['total_km'] = sum(l['km'] for l in legs)
+            return True, {'region': from_i}
+
+    def base_leave(self, pid, army_id, to_i=None):
+        """客军撤离：离开驻扎地返回本国任一领地；无路可回则就地解散"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            p = self.players.get(pid)
+            if not p or not p.alive:
+                return False, '玩家不存在'
+            a = next((x for x in self.armies
+                      if x['id'] == int(army_id) and str(x['pid']) == str(pid)), None)
+            if not a or not a.get('parked'):
+                return False, '没有你的驻扎军队'
+            from_i = a['path'][-1]
+            if to_i is not None:
+                to_i = int(to_i)
+                if to_i == from_i:
+                    return False, '目的地与驻地相同'
+                r = self.regions.get(to_i)
+                if not r or r['owner'] != str(pid):
+                    return False, '撤离目的地必须是你的领地'
+                home = to_i
+            else:
+                home = None
+                if a['path'][0] != from_i \
+                        and self.regions.get(a['path'][0], {}).get('owner') == str(pid):
+                    home = a['path'][0]
+                else:
+                    homes = self._player_regions(pid)
+                    if homes:
+                        home = min(homes, key=lambda i: mdata.segment_km(from_i, i))
+                if home is None:
+                    self.armies.remove(a)
+                    self.dip_log.append('🎖 %s 的驻军无家可归，就地解散' % p.name)
+                    return True, {'dissolved': True}
+            blocked = {j for j, rr in self.regions.items()
+                       if rr['owner'] is not None and rr['owner'] != pid
+                       and not self._can_pass(rr['owner'], pid)}
+            path = mdata.find_path(from_i, home, blocked)
+            if path:
+                legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
+                        for k in range(len(path) - 1)]
+            elif self.regions.get(from_i, {}).get('b', {}).get('port'):
+                path = [from_i, home]
+                legs = [{'mode': 'sea', 'km': mdata.segment_km(from_i, home)}]
+            else:
+                self.armies.remove(a)
+                self.dip_log.append('🎖 %s 的驻军撤离受阻（无路可回且驻地无港口），就地解散' % p.name)
+                return True, {'dissolved': True}
+            a['parked'] = False
+            a['path'] = path
+            a['legs'] = legs
+            a['pos_km'] = 0.0
+            a['total_km'] = sum(l['km'] for l in legs)
+            return True, {'dissolved': False}
+
+    def basing_revoke(self, pid, region):
+        """授权方撤销驻军权：客军立即撤离（无路可回则就地解散）"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            ri = int(region)
+            b = self.basing.get(ri)
+            if not b or b['host'] != str(pid):
+                return False, '你没有在该地授予驻军权'
+            del self.basing[ri]
+            gone = self._recall_parked_at(ri, b['stantee'])
+            host = self.players.get(b['host'])
+            st = self.players.get(b['stantee'])
+            rn = mdata.get(ri).get('n', ri) if mdata.get(ri) else ri
+            self.dip_log.append('🎖 %s 撤销了 %s 在 %s 的驻军权%s'
+                                % (host.name if host else '?', st.name if st else '?', rn,
+                                   '（客军就地解散）' if gone else '（客军撤离返程）'))
+            return True, b
+
     def _cleanup_player(self, pid):
         """玩家退场清理：借道/提案/条约/岁币/租约/贷款/情报/共同防御/雇佣兵/制裁"""
         sp = str(pid)
@@ -1606,6 +1955,11 @@ class MapGame:
                           if v['target'] != sp}
         for s in self.sanctions.values():
             s['members'].pop(sp, None)
+        self.econunions = {pr for pr in self.econunions if sp not in pr}
+        self.techshares = {pr for pr in self.techshares if sp not in pr}
+        self.dmz = {i: v for i, v in self.dmz.items() if sp not in v['parties']}
+        self.basing = {i: v for i, v in self.basing.items()
+                       if v['host'] != sp and v['stantee'] != sp}
 
     def drain_dip_log(self):
         """取出引擎侧外交事件广播（events 层调 toast 推全房间）"""
@@ -1676,6 +2030,19 @@ class MapGame:
                                      'dir': 'out' if mc['orig'] == me else 'in',
                                      'troops': mc['troops'], 'left': int(mc['left'])})
             my_mercs.sort(key=lambda x: x['aid'])
+            my_dmz = [{'region': ri, 'left': int(dz['left'])}
+                      for ri, dz in self.dmz.items() if me in dz['parties']]
+            my_dmz.sort(key=lambda x: x['region'])
+            my_basing = []
+            for ri, b in self.basing.items():
+                if b['host'] == me or b['stantee'] == me:
+                    my_basing.append({'region': ri,
+                                      'dir': 'out' if b['host'] == me else 'in',
+                                      'other': b['stantee'] if b['host'] == me else b['host']})
+            my_basing.sort(key=lambda x: x['region'])
+            my_parked = [{'army_id': a['id'], 'region': a['path'][-1], 'troops': int(a['troops'])}
+                         for a in self.armies if a.get('parked') and str(a['pid']) == me]
+            my_parked.sort(key=lambda x: x['army_id'])
             return {'proposals': props, 'passage_in': pin, 'passage_out': pout,
                     'wars': [b for (a, b) in _named(self.wars)],
                     'allies': [b for (a, b) in _named(self.allies)],
@@ -1683,7 +2050,10 @@ class MapGame:
                     'defpacts': [b for (a, b) in _named(self.defpacts)],
                     'tributes': trib, 'leases': my_leases,
                     'loans': my_loans, 'intel': my_intel,
-                    'sanctions': my_sanctions, 'mercs': my_mercs}
+                    'sanctions': my_sanctions, 'mercs': my_mercs,
+                    'econunions': [b for (a, b) in _named(self.econunions)],
+                    'techshares': [b for (a, b) in _named(self.techshares)],
+                    'dmz': my_dmz, 'basing': my_basing, 'parked': my_parked}
 
     # ---------- 条约：宣战 / 停战 / 撕毁（规则 14） ----------
     @staticmethod
@@ -1724,7 +2094,24 @@ class MapGame:
             if pair in self.defpacts:
                 self.defpacts.discard(pair)
                 broken.append('defpact')
+            if pair in self.econunions:
+                self.econunions.discard(pair)
+                broken.append('econunion')
+            if pair in self.techshares:
+                self.techshares.discard(pair)
+                broken.append('techshare')
             self.wars.add(pair)
+            # 驻军权（规则 18.4）：双方开战 → 驻军权作废，客军立即撤离
+            for ri in list(self.basing.keys()):
+                b = self.basing[ri]
+                if self._tpair(b['host'], b['stantee']) == pair:
+                    del self.basing[ri]
+                    gone = self._recall_parked_at(ri, b['stantee'])
+                    rn = mdata.get(ri).get('n', ri) if mdata.get(ri) else ri
+                    st = self.players.get(b['stantee'])
+                    self.dip_log.append('🎖 开战导致驻军权作废：%s 的驻军撤离 %s%s'
+                                        % (st.name if st else '?', rn,
+                                           '（就地解散）' if gone else ''))
             # 共同防御（规则 17.2）：被侵略方的共同防御盟友自动参战（防御性宣战不再连锁）
             auto_join = []
             for dp in list(self.defpacts):
@@ -1771,11 +2158,13 @@ class MapGame:
         return ended
 
     def treaty_revoke(self, pid, target, kind):
-        """单方撕毁条约：kind = 'alliance'（解盟/背叛）| 'nap'（撕毁互不侵犯）| 'defpact'（解除共同防御）。
+        """单方撕毁条约：kind = 'alliance'（解盟/背叛）| 'nap'（撕毁互不侵犯）| 'defpact'（解除共同防御）
+        | 'econunion'（退出经济同盟）| 'techshare'（终止技术共享）。
         撕毁互不侵犯不自动宣战（攻击仍需宣战，给对方反应时间——符合现实）"""
         with self.lock:
             pair = self._tpair(pid, target)
-            coll = {'alliance': self.allies, 'nap': self.naps, 'defpact': self.defpacts}.get(kind)
+            coll = {'alliance': self.allies, 'nap': self.naps, 'defpact': self.defpacts,
+                    'econunion': self.econunions, 'techshare': self.techshares}.get(kind)
             if coll is None:
                 return False, '未知条约类型'
             if pair not in coll:
