@@ -738,15 +738,45 @@ def _register():
         other = prop['from'] if prop['to'] == str(player_id) else prop['to']
         _dip_push_view(room.id, game, [player_id, other])
         # 结算涉及归属/资金变更：立即回传双方完整状态（不带底图）
-        if res.get('action') == 'accepted' and prop['type'] != 'passage':
+        if res.get('action') == 'accepted' and prop['type'] not in ('passage', 'alliance', 'nap'):
             for pid2 in {player_id, other}:
                 sid = _dip_sid(pid2)
                 if sid:
                     socketio.emit('mm_state', _mm_full_state(room, game, pid2, with_world=False), room=sid)
         verb = '接受' if res.get('action') == 'accepted' else '拒绝'
+        _pname = lambda p: room.players[p].name if p in room.players else p
+        # 条约类接受：向全房间广播
+        if res.get('action') == 'accepted' and prop['type'] in ('alliance', 'nap', 'ceasefire'):
+            label = {'alliance': '🤝 %s 与 %s 结成同盟' % (_pname(prop['from']), _pname(prop['to'])),
+                     'nap': '📃 %s 与 %s 签署互不侵犯条约' % (_pname(prop['from']), _pname(prop['to'])),
+                     'ceasefire': '🕊 %s 与 %s 停战' % (_pname(prop['from']), _pname(prop['to']))}
+            _emit('toast_msg', {'message': label[prop['type']]}, room=room.id)
+        if prop['type'] == 'tribute' and res.get('action') == 'accepted':
+            _emit('toast_msg', {'message': '岁币协议生效：%s 每秒向 %s 支付 %d 元'
+                                 % (_pname(prop['from']), _pname(prop['to']), prop['give']['money'])},
+                  room=room.id)
         sid = _dip_sid(other)
         if sid:
             _emit('toast_msg', {'message': '对方%s了你的提案' % verb}, room=sid)
+
+    @socketio.on('dip_war')
+    def on_dip_war(data):
+        """宣战（单边动作，无需同意）：全房间广播；对盟友宣战=背叛自动撕毁条约"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.declare_war(player_id, data.get('target'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        _pname = lambda p: room.players[p].name if p in room.players else p
+        msg = '⚔ %s 向 %s 宣战！' % (_pname(player_id), _pname(res['target']))
+        if 'alliance' in res['broken']:
+            msg = '🗡 %s 背叛盟约，向 %s 宣战！' % (_pname(player_id), _pname(res['target']))
+        elif 'nap' in res['broken']:
+            msg = '🗡 %s 撕毁互不侵犯条约，向 %s 宣战！' % (_pname(player_id), _pname(res['target']))
+        _emit('toast_msg', {'message': msg}, room=room.id)
+        _dip_push_view(room.id, game, [player_id, res['target']])
 
     @socketio.on('dip_cancel')
     def on_dip_cancel(data):
@@ -761,8 +791,21 @@ def _register():
 
     @socketio.on('dip_revoke')
     def on_dip_revoke(data):
+        """撤销借道许可（无 kind）或单方撕毁条约（kind = alliance / nap）"""
         room, game, player_id = _mm_room(data)
         if not game:
+            return
+        kind = data.get('kind')
+        if kind:
+            ok, res = game.treaty_revoke(player_id, data.get('target'), kind)
+            if not ok:
+                _emit('mm_error', {'message': res}, room=request.sid)
+                return
+            _pname = lambda p: room.players[p].name if p in room.players else p
+            msg = ('🗡 %s 与 %s 解除同盟关系' if kind == 'alliance'
+                   else '📃 %s 撕毁了与 %s 的互不侵犯条约') % (_pname(player_id), _pname(res['target']))
+            _emit('toast_msg', {'message': msg}, room=room.id)
+            _dip_push_view(room.id, game, [player_id, res['target']])
             return
         ok, res = game.passage_revoke(player_id, data.get('target'))
         if not ok:
@@ -772,6 +815,20 @@ def _register():
         sid = _dip_sid(res[1])
         if sid:
             _emit('toast_msg', {'message': '你的借道许可被撤销了'}, room=sid)
+
+    @socketio.on('dip_tribute_stop')
+    def on_dip_tribute_stop(data):
+        """单方终止岁币支付"""
+        room, game, player_id = _mm_room(data)
+        if not game:
+            return
+        ok, res = game.tribute_stop(player_id, data.get('tid'))
+        if not ok:
+            _emit('mm_error', {'message': res}, room=request.sid)
+            return
+        other = res['to'] if res['from'] == str(player_id) else res['from']
+        _emit('toast_msg', {'message': '岁币协议已终止'}, room=room.id)
+        _dip_push_view(room.id, game, [player_id, other])
 
     @socketio.on('dip_view_req')
     def on_dip_view_req(data):

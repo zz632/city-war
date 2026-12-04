@@ -136,9 +136,14 @@ class MapGame:
         self.pause_votes = set()
         self.sec = 0.0          # 对局已进行秒数（暂停时冻结），用于开局保护期
         # ---- 外交提案（规则 13） ----
-        self.proposals = {}     # id -> 提案 dict（type: passage/trade/gift）
+        self.proposals = {}     # id -> 提案 dict（type: passage/trade/gift/alliance/nap/ceasefire/tribute）
         self.next_prop_id = 1
         self.passage = set()    # {(grantor, traveler)}：grantor 允许 traveler 借道其领土
+        # ---- 条约（规则 14：宣战/同盟/互不侵犯/停战/岁币） ----
+        self.wars = set()       # {(a,b) 有序对}：交战中
+        self.allies = set()     # {(a,b) 有序对}：同盟（免借道+军情互享+不可互攻）
+        self.naps = set()       # {(a,b) 有序对}：互不侵犯（不可互攻）
+        self.tributes = {}      # id -> {'from','to','rate','left'}：岁币（每秒资金流）
 
     # ---------- 选地 ----------
     def pick(self, pid, region_i):
@@ -448,13 +453,24 @@ class MapGame:
                 return False, '目的地不存在'
             # 开局保护期：禁止攻击他人有主地块 / 有他人驻军的土地（打无主空地不受限）
             dst = self.regions.get(to_i)
-            if self.sec < PEACE_SECONDS and dst and self._is_enemy_target(dst, pid):
-                return False, '开局保护期（剩 %d 秒），禁止攻击玩家' % int(PEACE_SECONDS - self.sec)
-            # 寻路：先陆路 BFS（绕开无借道许可的他人领地，规则 13.1）；
+            if dst and self._is_enemy_target(dst, pid):
+                if self.sec < PEACE_SECONDS:
+                    return False, '开局保护期（剩 %d 秒），禁止攻击玩家' % int(PEACE_SECONDS - self.sec)
+                # 条约与宣战（规则 14）：攻击玩家领地必须已宣战；条约保护需先解除
+                q = str(dst['owner']) if dst['owner'] is not None else str(dst['garrison'])
+                pair = tuple(sorted((str(pid), q)))
+                if pair in self.allies:
+                    return False, '对方是你的同盟（盟友不可攻击；先在外交页解盟）'
+                if pair in self.naps:
+                    return False, '受互不侵犯条约保护（先在外交页撕毁条约）'
+                if pair not in self.wars:
+                    return False, '尚未对其宣战（外交页或地块面板先宣战）'
+            # 寻路：先陆路 BFS（绕开无借道许可的他人领地；同盟免借道，规则 13.1/14）；
             # 不可达则跨海直航（出发地须有己方港口，公海任意通行）
             blocked = {i for i, rr in self.regions.items()
                        if rr['owner'] is not None and rr['owner'] != pid
-                       and (str(rr['owner']), str(pid)) not in self.passage}
+                       and (str(rr['owner']), str(pid)) not in self.passage
+                       and tuple(sorted((str(rr['owner']), str(pid)))) not in self.allies}
             path = mdata.find_path(from_i, to_i, blocked)
             if path:
                 legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
@@ -520,6 +536,22 @@ class MapGame:
                     dirty_regions.add(i)
                 dirty_players.add(r['owner'])
 
+            # 1b) 岁币（规则 14.5）：每秒资金流，付不出则付余额下限
+            for tid in list(self.tributes.keys()):
+                t = self.tributes[tid]
+                gp, tp = self.players.get(t['from']), self.players.get(t['to'])
+                if (not gp or not gp.alive or not tp or not tp.alive):
+                    del self.tributes[tid]
+                    continue
+                pay = min(t['rate'], max(gp.money, 0))
+                gp.money -= pay
+                tp.money += pay
+                t['left'] -= dt
+                dirty_players.add(t['from'])
+                dirty_players.add(t['to'])
+                if t['left'] <= 0:
+                    del self.tributes[tid]
+
             # 2) 行军（海陆分段速度：陆 83km/s，海 166km/s）+ 行军兵耗（规则 4.2：无营地减半）
             arrived = []
             for a in self.armies:
@@ -564,11 +596,17 @@ class MapGame:
                     p.alive = False
                     self.elim_order.append(pid)
                     dirty_players.add(pid)
-                    # 出局清理：撤销其借道许可、删除其相关提案
+                    # 出局清理：撤销其借道许可、删除其提案、解除其条约、终止其岁币
+                    sp = str(pid)
                     self.passage = {(g, t) for (g, t) in self.passage
-                                    if g != str(pid) and t != str(pid)}
+                                    if g != sp and t != sp}
                     self.proposals = {k: v for k, v in self.proposals.items()
-                                      if v['from'] != str(pid) and v['to'] != str(pid)}
+                                      if v['from'] != sp and v['to'] != sp}
+                    self.wars = {pr for pr in self.wars if sp not in pr}
+                    self.allies = {pr for pr in self.allies if sp not in pr}
+                    self.naps = {pr for pr in self.naps if sp not in pr}
+                    self.tributes = {k: v for k, v in self.tributes.items()
+                                     if v['from'] != sp and v['to'] != sp}
             alive = [p for p in self.players.values() if p.alive]
             if len(alive) <= 1 and self.phase == 'playing':
                 self.phase = 'finished'
@@ -617,6 +655,10 @@ class MapGame:
                 'proposals': [dict(p) for p in self.proposals.values()],
                 'next_prop_id': self.next_prop_id,
                 'passage': [list(k) for k in self.passage],
+                'wars': [list(k) for k in self.wars],
+                'allies': [list(k) for k in self.allies],
+                'naps': [list(k) for k in self.naps],
+                'tributes': {str(k): dict(v) for k, v in self.tributes.items()},
             }
 
     @classmethod
@@ -658,6 +700,10 @@ class MapGame:
         g.proposals = {int(p['id']): p for p in snap.get('proposals', [])}
         g.next_prop_id = snap.get('next_prop_id', 1)
         g.passage = set((str(a), str(b)) for a, b in snap.get('passage', []))
+        g.wars = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('wars', []))
+        g.allies = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('allies', []))
+        g.naps = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('naps', []))
+        g.tributes = {int(k): v for k, v in snap.get('tributes', {}).items()}
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -990,8 +1036,9 @@ class MapGame:
             })
             self.next_army_id += 1
 
-    def dip_propose(self, pid, to_pid, ptype, give, want, note=''):
-        """发起外交提案。passage=请求借道；trade=交易；gift=赠送（单方面付出）"""
+    def dip_propose(self, pid, to_pid, ptype, give, want, note='', term=0):
+        """发起外交提案。passage=请求借道；trade=交易；gift=赠送（单方面付出）；
+        alliance=结盟；nap=互不侵犯；ceasefire=停战；tribute=岁币（give.money=每秒金额，term=持续秒数）"""
         with self.lock:
             if self.phase != 'playing' or self.paused:
                 return False, '游戏未开始或已暂停'
@@ -1003,12 +1050,25 @@ class MapGame:
             q = self.players.get(to_pid)
             if not q or not q.alive:
                 return False, '对方不存在或已出局'
-            if ptype not in ('passage', 'trade', 'gift'):
+            if ptype not in ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute'):
                 return False, '未知提案类型'
             give = self._clean_side(give)
             want = self._clean_side(want)
-            if ptype == 'passage':
+            pair = tuple(sorted((str(pid), str(to_pid))))
+            if ptype in ('passage', 'alliance', 'nap', 'ceasefire'):
                 give = want = self._clean_side({})
+                if ptype == 'alliance' and (pair in self.allies or pair in self.naps):
+                    return False, '双方已有同盟或互不侵犯条约'
+                if ptype == 'nap' and (pair in self.allies or pair in self.naps):
+                    return False, '双方已有同盟或互不侵犯条约'
+                if ptype == 'ceasefire' and pair not in self.wars:
+                    return False, '双方并未交战，无需停战'
+            elif ptype == 'tribute':
+                if give['money'] <= 0:
+                    return False, '岁币金额必须大于 0'
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '岁币持续时长需在 1~86400 秒'
             else:
                 if ptype == 'gift' and (want['money'] or want['troops']
                                         or want['region'] is not None):
@@ -1023,7 +1083,8 @@ class MapGame:
                 if err:
                     return False, '要求有误：%s' % err
             prop = {'id': self.next_prop_id, 'type': ptype, 'from': str(pid), 'to': str(to_pid),
-                    'give': give, 'want': want, 'note': str(note)[:100], 'ts': time.time()}
+                    'give': give, 'want': want, 'note': str(note)[:100], 'ts': time.time(),
+                    'term': int(term)}
             self.next_prop_id += 1
             self.proposals[prop['id']] = prop
             return True, prop
@@ -1046,6 +1107,28 @@ class MapGame:
                 self.passage.add((prop['to'], prop['from']))  # to 授予 from 借道
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] in ('alliance', 'nap'):
+                pair = tuple(sorted((prop['from'], prop['to'])))
+                (self.allies if prop['type'] == 'alliance' else self.naps).add(pair)
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'ceasefire':
+                pair = tuple(sorted((prop['from'], prop['to'])))
+                if pair not in self.wars:
+                    return False, '双方已经停战'
+                ended = self._ceasefire_end(prop['from'], prop['to'])
+                self.wars.discard(pair)
+                self.naps.add(pair)   # 停战自动附带互不侵犯（可撕毁）
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'ended': ended}
+            if prop['type'] == 'tribute':
+                tid = self.next_prop_id
+                self.next_prop_id += 1
+                self.tributes[tid] = {'from': prop['from'], 'to': prop['to'],
+                                      'rate': float(prop['give']['money']),
+                                      'left': float(prop.get('term', 0))}
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'tid': tid}
             dirty = set()
             err = self._check_side(prop['give'], prop['from'], prop['to'])
             if err:
@@ -1078,7 +1161,7 @@ class MapGame:
             return True, key
 
     def dip_view(self, pid):
-        """本人外交视图：与我相关的提案 + 借道关系"""
+        """本人外交视图：与我相关的提案 + 借道关系 + 条约状态"""
         with self.lock:
             props = []
             for pr in self.proposals.values():
@@ -1095,7 +1178,103 @@ class MapGame:
                          and g in self.players and self.players[g].alive)
             pout = sorted(t for (g, t) in self.passage if g == str(pid)
                           and t in self.players and self.players[t].alive)
-            return {'proposals': props, 'passage_in': pin, 'passage_out': pout}
+            me = str(pid)
+
+            def _named(pairs):
+                return sorted((a, b) for (a, b) in pairs if a == me or b == me)
+            trib = [{'id': k, 'dir': 'out' if t['from'] == me else 'in',
+                     'other': t['to'] if t['from'] == me else t['from'],
+                     'rate': int(t['rate']), 'left': int(t['left'])}
+                    for k, t in self.tributes.items()
+                    if t['from'] == me or t['to'] == me]
+            trib.sort(key=lambda x: x['id'])
+            return {'proposals': props, 'passage_in': pin, 'passage_out': pout,
+                    'wars': [b for (a, b) in _named(self.wars)],
+                    'allies': [b for (a, b) in _named(self.allies)],
+                    'naps': [b for (a, b) in _named(self.naps)],
+                    'tributes': trib}
+
+    # ---------- 条约：宣战 / 停战 / 撕毁（规则 14） ----------
+    @staticmethod
+    def _tpair(a, b):
+        return tuple(sorted((str(a), str(b))))
+
+    def declare_war(self, pid, target):
+        """宣战（现实外交：单边动作，无需对方同意）。
+        对同盟/互不侵犯对象宣战 = 背叛：自动撕毁条约，结果里带回 broken 列表供广播"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            p = self.players.get(pid)
+            q = self.players.get(target)
+            if not p or not p.alive:
+                return False, '你不能宣战'
+            if str(pid) == str(target):
+                return False, '不能对自己宣战'
+            if not q or not q.alive:
+                return False, '对方不存在或已出局'
+            pair = self._tpair(pid, target)
+            broken = []
+            if pair in self.allies:
+                self.allies.discard(pair)
+                broken.append('alliance')
+            if pair in self.naps:
+                self.naps.discard(pair)
+                broken.append('nap')
+            self.wars.add(pair)
+            return True, {'broken': broken, 'target': str(target)}
+
+    def _ceasefire_end(self, a, b):
+        """停火：结束 a、b 之间的所有战场（残兵各回各家）。返回结束的战场数"""
+        a, b = str(a), str(b)
+        ended = 0
+        for key in list(self.battles.keys()):
+            bt = self.battles[key]
+            pids_in = {str(p) for p in bt.get('atk', {})} | {str(bt.get('def_pid'))}
+            if not (a in pids_in and b in pids_in):
+                continue
+            if bt.get('sea'):
+                # 海战：双方军队还原回行军列表（原航程继续）
+                for entry in bt.get('atk', {}).values():
+                    army = entry.get('army')
+                    if army:
+                        army['troops'] = entry['troops']
+                        self.armies.append(army)
+                da = bt.get('def_army')
+                if da:
+                    da['troops'] = bt.get('def_troops', 0)
+                    self.armies.append(da)
+            else:
+                r = self.regions.get(key)
+                if r is not None:
+                    r['troops'] = bt.get('def_troops', 0) if bt.get('def_real', 0) > 0 else 0
+                    r['garrison'] = bt.get('def_pid')
+                    self.pending_regions.add(key)
+                for pid2, entry in bt.get('atk', {}).items():
+                    self._retreat_army(pid2, entry['troops'], entry.get('path'), entry.get('legs'))
+            del self.battles[key]
+            ended += 1
+        return ended
+
+    def treaty_revoke(self, pid, target, kind):
+        """单方撕毁条约：kind = 'alliance'（解盟/背叛）| 'nap'（撕毁互不侵犯）。
+        撕毁互不侵犯不自动宣战（攻击仍需宣战，给对方反应时间——符合现实）"""
+        with self.lock:
+            pair = self._tpair(pid, target)
+            coll = self.allies if kind == 'alliance' else self.naps
+            if pair not in coll:
+                return False, '双方没有该条约'
+            coll.discard(pair)
+            return True, {'kind': kind, 'target': str(target)}
+
+    def tribute_stop(self, pid, tid):
+        """停止岁币支付（付/收双方均可单方终止）"""
+        with self.lock:
+            t = self.tributes.get(int(tid))
+            if not t or str(pid) not in (t['from'], t['to']):
+                return False, '岁币不存在'
+            del self.tributes[int(tid)]
+            return True, t
 
     # ---------- 视野迷雾（规则 8） ----------
     def _watch_radius(self, pid):
@@ -1137,6 +1316,10 @@ class MapGame:
         if rb.get('fort') and r.get('owner') == owner_x:
             return False
         if i in self._watch_set(viewer):
+            return True
+        # 同盟军情互享（规则 14）：盟军驻军强制可见（堡垒仍优先隐藏）
+        if r.get('owner') == owner_x and owner_x is not None \
+                and self._tpair(viewer, owner_x) in self.allies:
             return True
         if r.get('public_mil') and owner_x == r.get('owner'):
             return True

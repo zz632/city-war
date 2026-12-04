@@ -650,8 +650,10 @@ function chatTab(t){
   renderConvArea();
   if(t==="dipx")renderDipArea();
 }
-// ---------- 外交提案（规则 13：借道/交易/赠送） ----------
-let DIP_PROPS=[],DIP_PASS={in:[],out:[]},DIP_TYPE="trade";
+// ---------- 外交提案（规则 13/14：借道/交易/赠送/条约/岁币） ----------
+let DIP_PROPS=[],DIP_PASS={in:[],out:[]},
+    DIP_TREATIES={wars:[],allies:[],naps:[],tributes:[]},DIP_TYPE="trade";
+function pname(pid){return (PLAYERS[pid]||{}).name||pid}
 function dipDesc(side){
   const parts=[];
   if(side.money)parts.push(fmt(side.money)+"元");
@@ -668,12 +670,22 @@ function renderDipArea(){
   let h="";
   if(DIP_PROPS.length){
     h+='<div class="convSec">提案</div>';
+    const tlabel={passage:"借道",trade:"交易",gift:"赠送",alliance:"结盟",nap:"互不侵犯",ceasefire:"停战",tribute:"岁币"};
     for(const p of DIP_PROPS){
       const tn=p.dir==="out"?("发给 "+p.to_name):("来自 "+p.from_name);
-      const tn2=p.type==="passage"?"借道":p.type==="trade"?"交易":"赠送";
-      h+='<div class="convItem" style="flex-wrap:wrap"><span>📜 '+tn2+' · '+esc(tn)+'</span>';
+      h+='<div class="convItem" style="flex-wrap:wrap"><span>📜 '+(tlabel[p.type]||p.type)+' · '+esc(tn)+'</span>';
       if(p.type==="passage"){
         h+='<div class="dim" style="width:100%">'+(p.dir==="out"?"请求对方允许我军借道其领土":"请求允许对方军队借道我方领土")+'</div>';
+      }else if(p.type==="alliance"){
+        h+='<div class="dim" style="width:100%">结成同盟：免借道 + 军情互享 + 不可互攻</div>';
+      }else if(p.type==="nap"){
+        h+='<div class="dim" style="width:100%">互不侵犯：双方不可攻击对方领地</div>';
+      }else if(p.type==="ceasefire"){
+        h+='<div class="dim" style="width:100%">立即停火（残兵各回各家）并自动签署互不侵犯条约</div>';
+      }else if(p.type==="tribute"){
+        h+='<div class="dim" style="width:100%">'+(p.dir==="out"
+          ?("我方每秒向对方支付 "+fmt(p.give.money)+" 元，持续 "+Math.round((p.term||0)/60)+" 分钟")
+          :("对方每秒向我方支付 "+fmt(p.give.money)+" 元，持续 "+Math.round((p.term||0)/60)+" 分钟"))+'</div>';
       }else{
         h+='<div class="dim" style="width:100%">对方出：'+esc(dipDesc(p.dir==="out"?p.give:p.want))+' · 我方出：'+esc(dipDesc(p.dir==="out"?p.want:p.give))+'</div>';
       }
@@ -684,11 +696,21 @@ function renderDipArea(){
       h+='</div></div>';
     }
   }else h+='<div class="convSec">暂无提案</div>';
-  h+='<div class="convSec">借道关系</div><div>';
-  if(DIP_PASS.in.length)for(const pid of DIP_PASS.in)h+='<span class="pbtn">🕊 '+esc((PLAYERS[pid]||{}).name||pid)+' 允许我借道</span> ';
-  if(DIP_PASS.out.length)for(const pid of DIP_PASS.out)h+='<button class="pbtn" onclick="dipRevoke(\''+pid+'\')">撤销给 '+esc((PLAYERS[pid]||{}).name||pid)+' 的借道</button> ';
-  if(!DIP_PASS.in.length&&!DIP_PASS.out.length)h+='<span class="dim">无。行军不能穿越无许可的他人领地（无主地自由通行，海上任意通行）</span>';
+  // ---- 条约现状 ----
+  const T=DIP_TREATIES;
+  h+='<div class="convSec">条约现状</div><div>';
+  if(T.allies.length)for(const pid of T.allies)h+='<div><span class="pbtn">🤝 盟友：'+esc(pname(pid))+'</span> <button class="pbtn" onclick="dipRevoke(\''+pid+'\',\'alliance\')">解盟</button></div>';
+  if(T.naps.length)for(const pid of T.naps)h+='<div><span class="pbtn">📃 互不侵犯：'+esc(pname(pid))+'</span> <button class="pbtn" onclick="dipRevoke(\''+pid+'\',\'nap\')">撕毁</button></div>';
+  if(T.wars.length)for(const pid of T.wars)h+='<div><span class="pbtn" style="color:#ff8a80">⚔ 交战中：'+esc(pname(pid))+'</span> <button class="pbtn" onclick="quickProp(\''+pid+'\',\'ceasefire\')">🕊 提议停战</button></div>';
+  if(T.tributes.length)for(const t of T.tributes)h+='<div><span class="pbtn">'+(t.dir==="out"?"💰 我方支付":"💰 对方支付")+'：'+esc(pname(t.other))+' 每秒 '+fmt(t.rate)+' 元（剩 '+Math.round(t.left/60)+' 分钟）</span> <button class="pbtn" onclick="dipTributeStop('+t.id+')">终止</button></div>';
+  if(!T.allies.length&&!T.naps.length&&!T.wars.length&&!T.tributes.length)h+='<span class="dim">无任何条约。进攻玩家领地前必须先宣战；无主地不受限。</span>';
   h+='</div>';
+  h+='<div class="convSec">借道关系</div><div>';
+  if(DIP_PASS.in.length)for(const pid of DIP_PASS.in)h+='<span class="pbtn">🕊 '+esc(pname(pid))+' 允许我借道</span> ';
+  if(DIP_PASS.out.length)for(const pid of DIP_PASS.out)h+='<button class="pbtn" onclick="dipRevoke(\''+pid+'\',null)">撤销给 '+esc(pname(pid))+' 的借道</button> ';
+  if(!DIP_PASS.in.length&&!DIP_PASS.out.length)h+='<span class="dim">无。行军不能穿越无许可的他人领地（无主地自由通行，海上任意通行，盟友免借道）</span>';
+  h+='</div>';
+  // ---- 发起新提案 ----
   h+='<div class="convSec">发起新提案</div>';
   h+='<div>对象 <select id="dipTo">';
   for(const pid in PLAYERS){
@@ -696,11 +718,15 @@ function renderDipArea(){
     h+='<option value="'+pid+'">'+esc(PLAYERS[pid].name||pid)+'</option>';
   }
   h+='</select> <select id="dipType" onchange="DIP_TYPE=this.value;renderDipArea()">';
-  h+='<option value="trade"'+(DIP_TYPE==="trade"?" selected":"")+'>交易</option>';
-  h+='<option value="gift"'+(DIP_TYPE==="gift"?" selected":"")+'>赠送</option>';
-  h+='<option value="passage"'+(DIP_TYPE==="passage"?" selected":"")+'>借道请求</option>';
+  for(const [v,lb] of [["trade","交易"],["gift","赠送"],["passage","借道请求"],["alliance","🤝 结盟"],["nap","互不侵犯"],["ceasefire","🕊 停战"],["tribute","💰 岁币"]]){
+    h+='<option value="'+v+'"'+(DIP_TYPE===v?" selected":"")+'>'+lb+'</option>';
+  }
   h+='</select></div>';
-  if(DIP_TYPE!=="passage"){
+  if(DIP_TYPE==="tribute"){
+    h+='<div class="dim" style="margin-top:4px">我方每秒向对方支付的资金与持续时长</div>';
+    h+='<div><input id="giveMoney" type="number" min="1" placeholder="每秒元" style="width:80px">'
+      +'<input id="dipTerm" type="number" min="1" placeholder="持续秒数" style="width:90px"></div>';
+  }else if(DIP_TYPE!=="passage"&&DIP_TYPE!=="alliance"&&DIP_TYPE!=="nap"&&DIP_TYPE!=="ceasefire"){
     h+='<div class="dim" style="margin-top:4px">我方付出（资金 / 军队+来源#+送入对方地块# / 转让地块#）</div>';
     h+='<div><input id="giveMoney" type="number" min="0" placeholder="资金元" style="width:80px">'
       +'<input id="giveTroops" type="number" min="0" placeholder="军队数" style="width:70px"></div>';
@@ -718,7 +744,7 @@ function renderDipArea(){
   }
   h+='<div style="margin-top:6px"><input id="dipNote" maxlength="100" placeholder="留言（可选）" style="width:150px">'
     +'<button class="pbtn" onclick="dipSend()">发送提案</button></div>';
-  h+='<div class="dim" style="margin-top:4px">💡 先点地块编号输入框再点地图可自动填入。联合出兵无需提案：与盟友同时出兵同一目标即可；集资建设施 = 赠送资金给对方。</div>';
+  h+='<div class="dim" style="margin-top:4px">💡 先点地块编号输入框再点地图可自动填入。宣战是单边动作（对盟友宣战=背叛自动解盟并全服广播）；联合出兵=与盟友同时出兵同一目标。</div>';
   setHTMLIfChanged(el,h);
 }
 function dipNum(id){const el=document.getElementById(id);const v=el?parseInt(el.value):0;return isNaN(v)||v<0?0:v}
@@ -727,7 +753,11 @@ function dipSend(){
   const toEl=document.getElementById("dipTo");
   if(!toEl||!toEl.value){toast("没有可提案的玩家");return}
   const t=DIP_TYPE,gv={},wt={};
-  if(t!=="passage"){
+  let term=0;
+  if(t==="tribute"){
+    gv.money=dipNum("giveMoney");
+    term=dipNum("dipTerm");
+  }else if(t!=="passage"&&t!=="alliance"&&t!=="nap"&&t!=="ceasefire"){
     gv.money=dipNum("giveMoney");gv.troops=dipNum("giveTroops");
     gv.src=dipRid("giveSrc");gv.dst=dipRid("giveDst");gv.region=dipRid("giveRegion");
     if(t==="trade"){
@@ -736,17 +766,25 @@ function dipSend(){
     }
   }
   const note=(document.getElementById("dipNote").value||"").trim();
-  socket.emit("dip_propose",{room_id:ROOM_ID,player_id:MY_PID,to_pid:toEl.value,ptype:t,give:gv,want:wt,note});
+  socket.emit("dip_propose",{room_id:ROOM_ID,player_id:MY_PID,to_pid:toEl.value,ptype:t,give:gv,want:wt,note,term});
 }
 function dipResp(id,ok){socket.emit("dip_respond",{room_id:ROOM_ID,player_id:MY_PID,prop_id:id,accept:ok})}
 function dipCancel(id){socket.emit("dip_cancel",{room_id:ROOM_ID,player_id:MY_PID,prop_id:id})}
-function dipRevoke(pid){socket.emit("dip_revoke",{room_id:ROOM_ID,player_id:MY_PID,target:pid})}
+function dipRevoke(pid,kind){socket.emit("dip_revoke",{room_id:ROOM_ID,player_id:MY_PID,target:pid,kind:kind})}
+function dipTributeStop(tid){socket.emit("dip_tribute_stop",{room_id:ROOM_ID,player_id:MY_PID,tid:tid})}
 function quickPassage(pid){
   socket.emit("dip_propose",{room_id:ROOM_ID,player_id:MY_PID,to_pid:String(pid),ptype:"passage",give:{},want:{},note:"请求借道"});
+}
+function quickProp(pid,ptype,note){
+  socket.emit("dip_propose",{room_id:ROOM_ID,player_id:MY_PID,to_pid:String(pid),ptype:ptype,give:{},want:{},note:note||""});
+}
+function quickWar(pid){
+  socket.emit("dip_war",{room_id:ROOM_ID,player_id:MY_PID,target:String(pid)});
 }
 socket.on("dip_view",d=>{
   DIP_PROPS=d.proposals||[];
   DIP_PASS={in:d.passage_in||[],out:d.passage_out||[]};
+  DIP_TREATIES={wars:d.wars||[],allies:d.allies||[],naps:d.naps||[],tributes:d.tributes||[]};
   renderDipArea();
 });
 function openDipForm(pref){
@@ -2090,6 +2128,13 @@ function renderPanel(){
     h+='<div class="dim">须与你的领土相邻或有己方驻军</div>';
   }else if(opid!==MY_PID){
     h+='<div class="dim">他人地块：从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
+    if(DIP_TREATIES.wars&&DIP_TREATIES.wars.indexOf(opid)>=0){
+      h+='<div style="margin-top:4px"><span class="pbtn" style="color:#ff8a80">⚔ 与 '+esc((PLAYERS[opid]||{}).name||opid)+' 交战中</span>'
+        +'<button class="ghost" onclick="quickProp(\''+opid+'\',\'ceasefire\')">🕊 提议停战</button></div>';
+    }else if((PLAYERS[opid]||{}).alive!==false){
+      h+='<div style="margin-top:4px"><button class="ghost" onclick="quickWar(\''+opid+'\')">⚔ 对其宣战</button>'
+        +'<span class="dim" style="margin-left:6px">进攻前必须宣战</span></div>';
+    }
     h+='<div style="margin-top:4px"><button onclick="openDipForm({type:\'trade\',wantRegion:'+SEL+',to:\''+opid+'\'})">📜 提案（求购此地）</button>'
       +'<button class="ghost" onclick="quickPassage(\''+opid+'\')">🕊 请求借道</button></div>';
   }
