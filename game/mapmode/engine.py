@@ -144,6 +144,12 @@ class MapGame:
         self.allies = set()     # {(a,b) 有序对}：同盟（免借道+军情互享+不可互攻）
         self.naps = set()       # {(a,b) 有序对}：互不侵犯（不可互攻）
         self.tributes = {}      # id -> {'from','to','rate','left'}：岁币（每秒资金流）
+        # ---- 条约 II（规则 15：通牒/租借/贷款/情报/调停——均为游戏内无法手动实现的真实机制） ----
+        self.leases = {}        # region_i -> {'left','orig','lessee'}：租借（管辖权限时转移）
+        self.loans = {}         # id -> {'lender','borrower','remain','per_tick','left'}
+        self.next_loan_id = 1
+        self.intel = {}         # id -> {'about','viewer','left'}：军情可见权
+        self.dip_log = []       # 引擎侧外交事件广播队列（随 mm_delta 推送）
 
     # ---------- 选地 ----------
     def pick(self, pid, region_i):
@@ -465,12 +471,11 @@ class MapGame:
                     return False, '受互不侵犯条约保护（先在外交页撕毁条约）'
                 if pair not in self.wars:
                     return False, '尚未对其宣战（外交页或地块面板先宣战）'
-            # 寻路：先陆路 BFS（绕开无借道许可的他人领地；同盟免借道，规则 13.1/14）；
-            # 不可达则跨海直航（出发地须有己方港口，公海任意通行）
+            # 寻路：先陆路 BFS（绕开无通行权的他人领地；盟友/宗主/获借道者可通行，
+            # 规则 13.1/14/15）；不可达则跨海直航（出发地须有己方港口，公海任意通行）
             blocked = {i for i, rr in self.regions.items()
                        if rr['owner'] is not None and rr['owner'] != pid
-                       and (str(rr['owner']), str(pid)) not in self.passage
-                       and tuple(sorted((str(rr['owner']), str(pid)))) not in self.allies}
+                       and not self._can_pass(rr['owner'], pid)}
             path = mdata.find_path(from_i, to_i, blocked)
             if path:
                 legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
@@ -552,6 +557,63 @@ class MapGame:
                 if t['left'] <= 0:
                     del self.tributes[tid]
 
+            # 1c) 最后通牒超时 → 自动宣战（规则 15.1）
+            for prid in [k for k, pr in self.proposals.items() if pr['type'] == 'ultimatum']:
+                pr = self.proposals[prid]
+                if self.sec >= pr.get('deadline', 1e18):
+                    del self.proposals[prid]
+                    ok, res = self.declare_war(pr['from'], pr['to'])
+                    if ok:
+                        fn = self.players.get(pr['from'])
+                        tn = self.players.get(pr['to'])
+                        tag = '（背叛盟约）' if 'alliance' in res.get('broken', []) else ''
+                        self.dip_log.append('⏰ %s 的最后通牒超时未接受，%s%s 向 %s 宣战！'
+                                            % (fn.name if fn else '?', fn.name if fn else '?',
+                                               tag, tn.name if tn else '?'))
+
+            # 1d) 租借到期归还（规则 15.2）：管辖权与驻军一并回归原主
+            for ri in list(self.leases.keys()):
+                le = self.leases[ri]
+                le['left'] -= dt
+                r = self.regions.get(ri)
+                if le['left'] <= 0:
+                    del self.leases[ri]
+                    if r is not None and r['owner'] == le['lessee']:
+                        r['owner'] = le['orig']
+                        r['garrison'] = le['orig']   # 未撤走的驻军由原主接收
+                        r['conquest'] = False
+                        self.pending_regions.add(ri)
+                        fo = self.players.get(le['orig'])
+                        self.dip_log.append('📅 租借期满：%s 归还 %s（含未撤走驻军）'
+                                            % (mdata.get(ri).get('n', ri), fo.name if fo else '?'))
+
+            # 1e) 贷款按秒扣还本息（规则 15.3），到期未清=债务违约
+            for lid in list(self.loans.keys()):
+                ln = self.loans[lid]
+                lb, br = self.players.get(ln['lender']), self.players.get(ln['borrower'])
+                if not lb or not lb.alive or not br or not br.alive:
+                    del self.loans[lid]
+                    continue
+                ln['left'] -= dt
+                pay = min(ln['per_tick'] * dt, max(br.money, 0))
+                br.money -= pay
+                lb.money += pay
+                ln['remain'] -= pay
+                dirty_players.add(ln['borrower'])
+                dirty_players.add(ln['lender'])
+                if ln['left'] <= 0:
+                    del self.loans[lid]
+                    if ln['remain'] > 1:
+                        self.dip_log.append('💸 %s 债务违约：拖欠 %s %d 元'
+                                            % (br.name, lb.name, int(ln['remain'])))
+
+            # 1f) 情报可见权时效
+            for iid in list(self.intel.keys()):
+                it = self.intel[iid]
+                it['left'] -= dt
+                if it['left'] <= 0:
+                    del self.intel[iid]
+
             # 2) 行军（海陆分段速度：陆 83km/s，海 166km/s）+ 行军兵耗（规则 4.2：无营地减半）
             arrived = []
             for a in self.armies:
@@ -596,17 +658,7 @@ class MapGame:
                     p.alive = False
                     self.elim_order.append(pid)
                     dirty_players.add(pid)
-                    # 出局清理：撤销其借道许可、删除其提案、解除其条约、终止其岁币
-                    sp = str(pid)
-                    self.passage = {(g, t) for (g, t) in self.passage
-                                    if g != sp and t != sp}
-                    self.proposals = {k: v for k, v in self.proposals.items()
-                                      if v['from'] != sp and v['to'] != sp}
-                    self.wars = {pr for pr in self.wars if sp not in pr}
-                    self.allies = {pr for pr in self.allies if sp not in pr}
-                    self.naps = {pr for pr in self.naps if sp not in pr}
-                    self.tributes = {k: v for k, v in self.tributes.items()
-                                     if v['from'] != sp and v['to'] != sp}
+                    self._cleanup_player(pid)
             alive = [p for p in self.players.values() if p.alive]
             if len(alive) <= 1 and self.phase == 'playing':
                 self.phase = 'finished'
@@ -659,6 +711,10 @@ class MapGame:
                 'allies': [list(k) for k in self.allies],
                 'naps': [list(k) for k in self.naps],
                 'tributes': {str(k): dict(v) for k, v in self.tributes.items()},
+                'leases': {str(k): dict(v) for k, v in self.leases.items()},
+                'loans': {str(k): dict(v) for k, v in self.loans.items()},
+                'next_loan_id': self.next_loan_id,
+                'intel': {str(k): dict(v) for k, v in self.intel.items()},
             }
 
     @classmethod
@@ -704,6 +760,10 @@ class MapGame:
         g.allies = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('allies', []))
         g.naps = set(tuple(sorted((str(a), str(b)))) for a, b in snap.get('naps', []))
         g.tributes = {int(k): v for k, v in snap.get('tributes', {}).items()}
+        g.leases = {int(k): v for k, v in snap.get('leases', {}).items()}
+        g.loans = {int(k): v for k, v in snap.get('loans', {}).items()}
+        g.next_loan_id = snap.get('next_loan_id', 1)
+        g.intel = {int(k): v for k, v in snap.get('intel', {}).items()}
         return g
 
     # ---------- 行军 / 海战辅助 ----------
@@ -990,7 +1050,7 @@ class MapGame:
             # 援助行军同样受借道规则约束
             blocked = {i for i, rr in self.regions.items()
                        if rr['owner'] is not None and rr['owner'] != giver
-                       and (str(rr['owner']), str(giver)) not in self.passage}
+                       and not self._can_pass(rr['owner'], giver)}
             if not mdata.find_path(side['src'], side['dst'], blocked) \
                     and not self.regions.get(side['src'], {}).get('b', {}).get('port'):
                 return '军队无陆路可达且来源地未建港口'
@@ -1021,7 +1081,7 @@ class MapGame:
             self.pending_regions.add(side['src'])
             blocked = {i for i, rr in self.regions.items()
                        if rr['owner'] is not None and rr['owner'] != giver
-                       and (str(rr['owner']), str(giver)) not in self.passage}
+                       and not self._can_pass(rr['owner'], giver)}
             path = mdata.find_path(side['src'], side['dst'], blocked)
             if path:
                 legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
@@ -1037,8 +1097,10 @@ class MapGame:
             self.next_army_id += 1
 
     def dip_propose(self, pid, to_pid, ptype, give, want, note='', term=0):
-        """发起外交提案。passage=请求借道；trade=交易；gift=赠送（单方面付出）；
-        alliance=结盟；nap=互不侵犯；ceasefire=停战；tribute=岁币（give.money=每秒金额，term=持续秒数）"""
+        """发起外交提案。类型：
+        passage=借道 trade=交易 gift=赠送 alliance=结盟 nap=互不侵犯
+        ceasefire=停战/调停 tribute=岁币 ultimatum=最后通牒
+        lease=租借领土 loan=战争贷款 intel=情报交易"""
         with self.lock:
             if self.phase != 'playing' or self.paused:
                 return False, '游戏未开始或已暂停'
@@ -1050,25 +1112,64 @@ class MapGame:
             q = self.players.get(to_pid)
             if not q or not q.alive:
                 return False, '对方不存在或已出局'
-            if ptype not in ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute'):
+            TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
+                     'ultimatum', 'lease', 'loan', 'intel')
+            if ptype not in TYPES:
                 return False, '未知提案类型'
             give = self._clean_side(give)
             want = self._clean_side(want)
             pair = tuple(sorted((str(pid), str(to_pid))))
-            if ptype in ('passage', 'alliance', 'nap', 'ceasefire'):
+            if ptype in ('passage', 'alliance', 'nap'):
                 give = want = self._clean_side({})
-                if ptype == 'alliance' and (pair in self.allies or pair in self.naps):
+                if ptype in ('alliance', 'nap') and (pair in self.allies or pair in self.naps):
                     return False, '双方已有同盟或互不侵犯条约'
-                if ptype == 'nap' and (pair in self.allies or pair in self.naps):
-                    return False, '双方已有同盟或互不侵犯条约'
-                if ptype == 'ceasefire' and pair not in self.wars:
-                    return False, '双方并未交战，无需停战'
+            elif ptype == 'ceasefire':
+                # 调停（规则 15.5）：提案方可为第三方，对象必须处于交战
+                give = want = self._clean_side({})
+                if not any(str(to_pid) in pr for pr in self.wars):
+                    return False, '对方未处于交战状态，无需停战'
             elif ptype == 'tribute':
                 if give['money'] <= 0:
                     return False, '岁币金额必须大于 0'
                 term = int(term or 0)
                 if term <= 0 or term > 86400:
                     return False, '岁币持续时长需在 1~86400 秒'
+            elif ptype == 'ultimatum':
+                # 最后通牒：要求对方付出（want 由 to 付给 from），超时自动宣战
+                if not (want['money'] or want['troops'] or want['region'] is not None):
+                    return False, '通牒必须包含要求（资金/军队/地块）'
+                term = int(term or 0) or 60
+                if term <= 0 or term > 3600:
+                    return False, '通牒时限需在 1~3600 秒'
+                err = self._check_side(want, to_pid, pid)
+                if err:
+                    return False, '要求有误：%s' % err
+            elif ptype == 'lease':
+                # 租借领土：give.region=出租地块（须为本人领土），give.money=一次性租金
+                if give['region'] is None:
+                    return False, '租借必须指定地块'
+                r = self.regions.get(give['region'])
+                if not r or r['owner'] != pid:
+                    return False, '出租地块必须属于你'
+                if give['region'] in self.battles:
+                    return False, '该地块交战中，无法出租'
+                if give['region'] in self.leases:
+                    return False, '该地块已处于租借中'
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '租期需在 1~86400 秒'
+            elif ptype == 'loan':
+                # 战争贷款：give.money=本金（立即支付），want.money=到期还款总额
+                if give['money'] <= 0 or want['money'] <= 0:
+                    return False, '本金与还款总额都必须大于 0'
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '贷款期限需在 1~86400 秒'
+            elif ptype == 'intel':
+                # 情报交易：to 付款购买对 from 军情的 term 秒可见权
+                term = int(term or 0)
+                if term <= 0 or term > 86400:
+                    return False, '情报时效需在 1~86400 秒'
             else:
                 if ptype == 'gift' and (want['money'] or want['troops']
                                         or want['region'] is not None):
@@ -1085,6 +1186,8 @@ class MapGame:
             prop = {'id': self.next_prop_id, 'type': ptype, 'from': str(pid), 'to': str(to_pid),
                     'give': give, 'want': want, 'note': str(note)[:100], 'ts': time.time(),
                     'term': int(term)}
+            if ptype == 'ultimatum':
+                prop['deadline'] = self.sec + prop['term']   # 游戏秒（暂停冻结，防暂停逃通牒）
             self.next_prop_id += 1
             self.proposals[prop['id']] = prop
             return True, prop
@@ -1113,12 +1216,18 @@ class MapGame:
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
             if prop['type'] == 'ceasefire':
-                pair = tuple(sorted((prop['from'], prop['to'])))
-                if pair not in self.wars:
-                    return False, '双方已经停战'
-                ended = self._ceasefire_end(prop['from'], prop['to'])
-                self.wars.discard(pair)
-                self.naps.add(pair)   # 停战自动附带互不侵犯（可撕毁）
+                # 调停（规则 15.5）：结束对象方的全部战争并自动互不侵犯
+                targets = [b for b in {x for pr in self.wars for x in pr}
+                           if str(b) == prop['to']]
+                ended = 0
+                if str(prop['to']) in {x for pr in self.wars for x in pr}:
+                    for other in [o for pr in self.wars if str(prop['to']) in pr
+                                  for o in pr if o != str(prop['to'])]:
+                        pair = tuple(sorted((str(prop['to']), str(other))))
+                        if pair in self.wars:
+                            ended += self._ceasefire_end(prop['to'], other)
+                            self.wars.discard(pair)
+                            self.naps.add(pair)
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop, 'ended': ended}
             if prop['type'] == 'tribute':
@@ -1129,6 +1238,68 @@ class MapGame:
                                       'left': float(prop.get('term', 0))}
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop, 'tid': tid}
+            if prop['type'] == 'ultimatum':
+                # 最后通牒被接受：对方立即执行要求
+                dirty = set()
+                err = self._check_side(prop['want'], prop['to'], prop['from'])
+                if err:
+                    return False, '应答方条件已变化：%s' % err
+                self._exec_side(prop['want'], prop['to'], prop['from'], dirty)
+                del self.proposals[prop['id']]
+                self.pending_regions |= dirty
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'lease':
+                # 租借领土：租金一次性支付，管辖权限时转移，到期自动归还
+                err = self._check_side(self._clean_side({'money': prop['give']['money']}),
+                                       prop['to'], prop['from'])
+                if err:
+                    return False, '应答方条件已变化：%s' % err
+                ri = prop['give']['region']
+                r = self.regions[ri]
+                if r['owner'] != prop['from'] or ri in self.battles:
+                    return False, '出租条件已变化（地块易主或交战中）'
+                if prop['give']['money'] > 0:
+                    self.players[prop['to']].money -= prop['give']['money']
+                    self.players[prop['from']].money += prop['give']['money']
+                r['owner'] = prop['to']
+                r['garrison'] = prop['to']   # 驻军随管辖权易主
+                r['conquest'] = False
+                r['recruited'] = 0.0
+                self.pending_regions.add(ri)
+                self.leases[ri] = {'left': float(prop['term']), 'orig': prop['from'],
+                                   'lessee': prop['to']}
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
+            if prop['type'] == 'loan':
+                # 战争贷款：本金立即转移，按秒扣还 want.money 总额，到期未清=违约
+                gp, tp = self.players[prop['from']], self.players[prop['to']]
+                if gp.money < prop['give']['money']:
+                    return False, '出借方资金不足'
+                gp.money -= prop['give']['money']
+                tp.money += prop['give']['money']
+                lid = self.next_loan_id
+                self.next_loan_id += 1
+                self.loans[lid] = {'lender': prop['from'], 'borrower': prop['to'],
+                                   'remain': float(prop['want']['money']),
+                                   'per_tick': float(prop['want']['money']) / prop['term'],
+                                   'left': float(prop['term'])}
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop, 'lid': lid}
+            if prop['type'] == 'intel':
+                # 情报交易：to 付款购买对 from 军情的 term 秒可见权（渗透堡垒）
+                price = prop['give']['money']
+                tp = self.players[prop['to']]
+                if tp.money < price:
+                    return False, '买方资金不足'
+                if price > 0:
+                    tp.money -= price
+                    self.players[prop['from']].money += price
+                iid = self.next_prop_id
+                self.next_prop_id += 1
+                self.intel[iid] = {'about': prop['from'], 'viewer': prop['to'],
+                                   'left': float(prop['term'])}
+                del self.proposals[prop['id']]
+                return True, {'action': 'accepted', 'prop': prop}
             dirty = set()
             err = self._check_side(prop['give'], prop['from'], prop['to'])
             if err:
@@ -1160,6 +1331,30 @@ class MapGame:
             self.passage.discard(key)
             return True, key
 
+    def _cleanup_player(self, pid):
+        """玩家退场清理：借道/提案/条约/岁币/租约/贷款/情报"""
+        sp = str(pid)
+        self.passage = {(g, t) for (g, t) in self.passage if g != sp and t != sp}
+        self.proposals = {k: v for k, v in self.proposals.items()
+                          if v['from'] != sp and v['to'] != sp}
+        self.wars = {pr for pr in self.wars if sp not in pr}
+        self.allies = {pr for pr in self.allies if sp not in pr}
+        self.naps = {pr for pr in self.naps if sp not in pr}
+        self.tributes = {k: v for k, v in self.tributes.items()
+                         if v['from'] != sp and v['to'] != sp}
+        self.leases = {i: v for i, v in self.leases.items() if v.get('orig') != sp}
+        self.loans = {k: v for k, v in self.loans.items()
+                      if v['lender'] != sp and v['borrower'] != sp}
+        self.intel = {k: v for k, v in self.intel.items()
+                      if v['about'] != sp and v['viewer'] != sp}
+
+    def drain_dip_log(self):
+        """取出引擎侧外交事件广播（events 层调 toast 推全房间）"""
+        with self.lock:
+            logs = self.dip_log
+            self.dip_log = []
+            return logs
+
     def dip_view(self, pid):
         """本人外交视图：与我相关的提案 + 借道关系 + 条约状态"""
         with self.lock:
@@ -1188,16 +1383,41 @@ class MapGame:
                     for k, t in self.tributes.items()
                     if t['from'] == me or t['to'] == me]
             trib.sort(key=lambda x: x['id'])
+            my_leases = []
+            for ri, le in self.leases.items():
+                if le['orig'] == me or le['lessee'] == me:
+                    my_leases.append({'region': ri, 'dir': 'out' if le['orig'] == me else 'in',
+                                      'other': le['lessee'] if le['orig'] == me else le['orig'],
+                                      'left': int(le['left'])})
+            my_leases.sort(key=lambda x: x['region'])
+            my_loans = [{'id': k, 'dir': 'out' if ln['lender'] == me else 'in',
+                         'other': ln['borrower'] if ln['lender'] == me else ln['lender'],
+                         'remain': int(ln['remain']), 'left': int(ln['left'])}
+                        for k, ln in self.loans.items()
+                        if ln['lender'] == me or ln['borrower'] == me]
+            my_loans.sort(key=lambda x: x['id'])
+            my_intel = [{'about': it['about'], 'left': int(it['left'])}
+                        for it in self.intel.values() if it['viewer'] == me]
             return {'proposals': props, 'passage_in': pin, 'passage_out': pout,
                     'wars': [b for (a, b) in _named(self.wars)],
                     'allies': [b for (a, b) in _named(self.allies)],
                     'naps': [b for (a, b) in _named(self.naps)],
-                    'tributes': trib}
+                    'tributes': trib, 'leases': my_leases,
+                    'loans': my_loans, 'intel': my_intel}
 
     # ---------- 条约：宣战 / 停战 / 撕毁（规则 14） ----------
     @staticmethod
     def _tpair(a, b):
         return tuple(sorted((str(a), str(b))))
+
+    def _can_pass(self, owner, pid):
+        """pid 的军队能否借道 owner 的领地：借道许可 / 同盟"""
+        op, p = str(owner), str(pid)
+        if (op, p) in self.passage:
+            return True
+        if tuple(sorted((op, p))) in self.allies:
+            return True
+        return False
 
     def declare_war(self, pid, target):
         """宣战（现实外交：单边动作，无需对方同意）。
@@ -1312,6 +1532,10 @@ class MapGame:
         地块主人可按地公开驻军情报（public_mil，只对驻军生效）"""
         if viewer is None or viewer == owner_x:
             return True
+        # 情报渗透（规则 15.4）：购买的可见权优先于堡垒
+        for it in self.intel.values():
+            if it['about'] == str(owner_x) and it['viewer'] == str(viewer):
+                return True
         rb = r.get('b', {})
         if rb.get('fort') and r.get('owner') == owner_x:
             return False

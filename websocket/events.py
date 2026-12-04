@@ -590,6 +590,12 @@ def _register():
                 continue
             if delta:
                 socketio.emit('mm_delta', delta, room=sid)
+        # 引擎侧外交事件（通牒超时宣战/债务违约/租约归还/公开谴责）→ 全房间广播
+        try:
+            for msg in game.drain_dip_log():
+                socketio.emit('toast_msg', {'message': msg}, room=room_id)
+        except Exception:
+            pass
 
     from game.mapmode import map_manager as _mmgr
     _mmgr.full_state_cb = _mm_push_full
