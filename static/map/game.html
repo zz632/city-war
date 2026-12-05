@@ -257,9 +257,13 @@ const ROOM_ID=(location.pathname.split("/").pop()||"").trim();
 // 身份来自 sessionStorage（由首页跳转前写入），URL 不再携带 pid/token
 function _roomEntry(){
   try{const raw=sessionStorage.getItem("cw_entry_"+ROOM_ID);if(raw)return JSON.parse(raw);}catch(e){}
-  try{ // 兜底：回到上次对局
+  try{ // 兜底：回到上次对局（多房间记录；无时间上限，座位有效性由服务端校验）
+    const all=JSON.parse(localStorage.getItem("citywar_last_games")||"{}");
+    if(all[ROOM_ID]&&all[ROOM_ID].pid)return{pid:all[ROOM_ID].pid};
+  }catch(e){}
+  try{ // 兼容旧的单房间格式
     const last=JSON.parse(localStorage.getItem("citywar_last_game")||"null");
-    if(last&&last.room===ROOM_ID&&last.pid&&Date.now()-(last.t||0)<86400000)return{pid:last.pid};
+    if(last&&last.room===ROOM_ID&&last.pid)return{pid:last.pid};
   }catch(e){}
   return null;
 }
@@ -271,8 +275,10 @@ if(!_ENTRY||!_ENTRY.pid){
 }
 const MY_PID=_ENTRY.pid;
 const socket=io();
-// 记录当前对局，供"回到上次对局"恢复
-try{localStorage.setItem("citywar_last_game",JSON.stringify({room:ROOM_ID,pid:MY_PID,t:Date.now()}))}catch(e){}
+// 记录当前对局，供"回到上次对局"恢复（多房间记录）
+try{const all=JSON.parse(localStorage.getItem("citywar_last_games")||"{}");all[ROOM_ID]={pid:MY_PID,t:Date.now()};
+localStorage.setItem("citywar_last_games",JSON.stringify(all));
+localStorage.setItem("citywar_last_game",JSON.stringify({room:ROOM_ID,pid:MY_PID,t:Date.now()}))}catch(e){}
 function toast(msg){
   const t=document.getElementById("toast");
   t.textContent=msg;t.style.display="block";

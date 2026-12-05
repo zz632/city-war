@@ -58,14 +58,38 @@ function loadRoomEntry(roomId) {
         const raw = sessionStorage.getItem('cw_entry_' + roomId);
         if (raw) return JSON.parse(raw);
     } catch (e) {}
-    // 兜底：回到上次对局
+    // 兜底：回到上次对局（多房间记录；无时间上限，座位有效性由服务端校验）
+    const last = loadLastGame(roomId);
+    return last && last.pid ? { pid: last.pid } : null;
+}
+
+// ===== 多房间对局恢复记录（localStorage 持久，关浏览器/重启后可回到任意对局）=====
+function saveLastGame(roomId, pid) {
     try {
-        const last = JSON.parse(localStorage.getItem('citywar_last_game') || 'null');
-        if (last && last.room === roomId && last.pid && Date.now() - (last.t || 0) < 24 * 3600 * 1000) {
-            return { pid: last.pid };
-        }
+        const all = JSON.parse(localStorage.getItem('citywar_last_games') || '{}');
+        all[roomId] = { pid: pid, t: Date.now() };
+        localStorage.setItem('citywar_last_games', JSON.stringify(all));
+        // 旧字段同步写入，兼容旧缓存页面
+        localStorage.setItem('citywar_last_game', JSON.stringify({ room: roomId, pid: pid, t: Date.now() }));
     } catch (e) {}
-    return null;
+}
+
+function loadLastGame(roomId) {
+    // roomId 为空 = 返回最近的一条；带 roomId = 精确取该房间
+    try {
+        const all = JSON.parse(localStorage.getItem('citywar_last_games') || '{}');
+        if (roomId) {
+            return all[roomId] ? Object.assign({ room: roomId }, all[roomId]) : null;
+        }
+        let best = null;
+        for (const rid in all) {
+            const v = all[rid];
+            if (v && v.pid && (!best || (v.t || 0) > best.t)) best = Object.assign({ room: rid }, v);
+        }
+        if (best) return best;
+    } catch (e) {}
+    // 兼容旧的单房间格式
+    try { return JSON.parse(localStorage.getItem('citywar_last_game') || 'null'); } catch (e) { return null; }
 }
 
 // ===== Toast =====
@@ -229,12 +253,9 @@ async function checkRejoinLastGame() {
     const text = document.getElementById('rejoinGameText');
     if (!btn || !text) return;
     btn.style.display = 'none';
-    let last = null;
-    try {
-        last = JSON.parse(localStorage.getItem('citywar_last_game') || 'null');
-    } catch (e) {}
-    // 24小时内的对局才提示
-    if (!last || !last.room || !last.pid || Date.now() - (last.t || 0) > 24 * 3600 * 1000) return;
+    let last = loadLastGame(null);
+    // 无时间上限：座位有效性由服务端校验（房间不存在或玩家已移除则不显示按钮）
+    if (!last || !last.room || !last.pid) return;
     try {
         const res = await fetch('/api/room/' + last.room + '/status');
         if (!res.ok) return;
@@ -953,10 +974,8 @@ function initGame() {
 
     socket = io();
 
-    // 记录当前对局，服务重启/关浏览器后可从首页回到对局
-    try {
-        localStorage.setItem('citywar_last_game', JSON.stringify({ room: roomId, pid: myPlayerId, t: Date.now() }));
-    } catch (e) {}
+    // 记录当前对局，服务重启/关浏览器后可从首页回到对局（多房间记录）
+    saveLastGame(roomId, myPlayerId);
 
     socket.on('connect', () => {
         socket.emit('game_join', { room_id: roomId, player_id: myPlayerId });
