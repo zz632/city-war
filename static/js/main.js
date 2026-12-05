@@ -56,7 +56,14 @@ function saveRoomEntry(roomId, pid) {
 function loadRoomEntry(roomId) {
     try {
         const raw = sessionStorage.getItem('cw_entry_' + roomId);
-        if (raw) return JSON.parse(raw);
+        if (raw) {
+            // 提示一次：这是复用同名原座位的重进（防幽灵号机制）
+            if (sessionStorage.getItem('cw_reclaimed') === '1') {
+                sessionStorage.removeItem('cw_reclaimed');
+                toast('已恢复你在此房间原来的座位', 'success');
+            }
+            return JSON.parse(raw);
+        }
     } catch (e) {}
     // 兜底：回到上次对局（多房间记录；无时间上限，座位有效性由服务端校验）
     const last = loadLastGame(roomId);
@@ -496,6 +503,10 @@ async function _doJoinRoom(name, code, password) {
             myPlayerId = data.player.id;
             myRoomId = code;
             saveRoomEntry(myRoomId, myPlayerId);
+            if (data.reclaimed) {
+                // 复用了同名原座位（误关页面后重进的场景）
+                try { sessionStorage.setItem('cw_reclaimed', '1'); } catch (e) {}
+            }
             const roomType = (data.room && data.room.room_type) || 'classic';
             if (roomType === 'map_mode') {
                 // 地图模式：房间页即地图（选地大厅）

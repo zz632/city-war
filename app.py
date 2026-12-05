@@ -36,7 +36,7 @@ socketio = SocketIO(app, cors_allowed_origins="*", async_mode=_async_mode, ping_
 from game.manager import RoomManager
 from game.models import Player, Room, GameState
 from game import persistence as game_persistence
-from websocket.events import init_socket_events
+from websocket.events import init_socket_events, ws_player_map
 
 room_manager = RoomManager()
 
@@ -900,16 +900,55 @@ def api_join_room(room_id):
 
     client_ip = request.remote_addr
     room_password = data.get('password', '')
+    room = room_manager.get_room(room_id)
+    if room and room.password and room_password != room.password:
+        return jsonify({'success': False, 'message': '密码错误', 'need_password': True}), 403
+
+    login_user = _check_login()
+
+    # ===== 防幽灵号（2026-12-05）：同名玩家重复加入处理 =====
+    # 场景：误关页面/新标签页重进（sessionStorage 身份丢失）→ 回首页用同一名字加入。
+    # 旧行为：生成全新座位，旧座位变成无人操作的幽灵号（选地阶段还会卡开局）。
+    if room:
+        active_pids = set(ws_player_map.values())
+        # ① 该名字正被活跃连接占用 → 真双开/重名，拒绝
+        if any(p.name == player_name and not p.is_ai and p.id in active_pids
+               for p in room.players.values()):
+            return jsonify({'success': False,
+                            'message': '该昵称已在对局中使用，请换一个名字'}), 409
+        # ② 同名但无活跃连接 → 视为本人重进，复用原座位
+        dup = next((p for p in room.players.values()
+                    if p.name == player_name and not p.is_ai and p.id not in active_pids
+                    and (p.is_spectator or p.is_alive)), None)
+        if dup:
+            reuse = True
+            if room.room_type == 'map_mode':
+                from game.mapmode import map_manager
+                g = map_manager.get(room_id)
+                if g and g.phase != 'picking':
+                    mp = g.players.get(dup.id)
+                    # 地图对局已开打：座位仍在且存活才复用，否则转观战走正常流程
+                    reuse = bool(mp and mp.alive)
+            if reuse:
+                if login_user:
+                    dup.username = login_user
+                return jsonify({
+                    'success': True,
+                    'room': {'id': room_id, 'room_type': room.room_type},
+                    'player': dup.to_dict(),
+                    'is_spectator': dup.is_spectator,
+                    'reclaimed': True
+                })
+
     player = room_manager.join_room(room_id, player_name, 'p_' + uuid.uuid4().hex[:12], client_ip,
                                      password=room_password)
     if not player:
-        room = room_manager.get_room(room_id)
-        if room and room.password and room_password != room.password:
+        _room = room_manager.get_room(room_id)
+        if _room and _room.password and room_password != _room.password:
             return jsonify({'success': False, 'message': '密码错误', 'need_password': True}), 403
         return jsonify({'success': False, 'message': '房间不存在或已满'}), 400
 
     # 关联登录用户名
-    login_user = _check_login()
     if login_user:
         player.username = login_user
 
