@@ -4,19 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>城池战争 · 地图模式</title>
+<link rel="stylesheet" href="/static/css/apple.css">
 <style>
-html,body{margin:0;height:100%;background:#a6cbe2;overflow:hidden;font-family:"Songti SC","STSong","SimSun",serif}
+html,body{margin:0;height:100%;background:#a6cbe2;overflow:hidden;font-family:var(--font)}
 #cv{display:block;cursor:grab;touch-action:none}
-#hud{position:fixed;top:12px;left:12px;background:rgba(250,249,244,.93);border:1px solid #b5b0a4;
-padding:6px 12px;font:13px/1.6 "Songti SC","STSong","SimSun",serif;color:#26241f;pointer-events:none;letter-spacing:.5px;z-index:5}
-#tip{position:fixed;display:none;background:rgba(32,30,26,.92);color:#f4f1e8;padding:8px 12px;
-font:13px/1.6 "Songti SC","STSong",serif;pointer-events:none;z-index:9;border-radius:3px;max-width:280px;box-shadow:0 3px 12px rgba(0,0,0,.25)}
-#tip .cd{color:#cfc9b8;font-size:12px}
+#hud{position:fixed;top:12px;left:12px;background:var(--material-bar);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);border:1px solid var(--border);
+padding:6px 12px;font:13px/1.6 var(--font);color:var(--text);pointer-events:none;letter-spacing:.5px;z-index:5}
+#tip{position:fixed;display:none;background:rgba(30,30,30,.95);color:#f2f2f7;padding:8px 12px;
+font:13px/1.6 var(--font);pointer-events:none;z-index:9;border-radius:var(--radius-sm);max-width:280px;box-shadow:var(--shadow)}
+#tip .cd{color:rgba(235,235,245,.6);font-size:12px}
 #tip .pickrow{display:flex;align-items:center;gap:5px;margin-top:2px}
 #tip .dot{display:inline-block;width:9px;height:9px;border-radius:50%;flex:none}
 /* ---- 灵动岛 ---- */
 #island{position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:20;
-background:rgba(22,20,17,.92);color:#f4f1e8;border-radius:22px;box-shadow:0 4px 18px rgba(0,0,0,.3);
+background:var(--material-bar-dark);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);color:#f2f2f7;border-radius:22px;box-shadow:var(--shadow-lg);
 transition:max-width .3s ease,max-height .3s ease,border-radius .3s ease;will-change:max-width,max-height;
 max-width:180px;max-height:46px;overflow:hidden;width:max-content;min-width:150px}
 #island.open{max-width:min(94vw,420px);max-height:min(78vh,560px);border-radius:18px}
@@ -24,60 +25,65 @@ max-width:180px;max-height:46px;overflow:hidden;width:max-content;min-width:150p
 white-space:nowrap;font-size:14px;letter-spacing:1px}
 #islandPill .pi{font-size:16px}
 #islandPill b{font-weight:normal}
-#islandPill .stat{color:#bdb7a8;font-size:12.5px}
+#islandPill .stat{color:rgba(235,235,245,.6);font-size:12.5px}
 #islandBody{padding:2px 16px 14px;font-size:13px;line-height:1.7;opacity:0;visibility:hidden;transition:opacity .22s ease,visibility 0s .22s}
 #island.open #islandBody{opacity:1;visibility:visible;transition:opacity .22s ease .1s,visibility 0s}
-#islandBody h4{margin:8px 0 3px;font-size:12px;color:#bdb7a8;font-weight:normal;letter-spacing:2px}
+#islandBody h4{margin:8px 0 3px;font-size:12px;color:rgba(235,235,245,.6);font-weight:normal;letter-spacing:2px}
 #islandBody .row{display:flex;align-items:center;gap:6px;margin:3px 0}
 #islandBody .dot{width:11px;height:11px;border-radius:50%;flex:none;border:1px solid rgba(255,255,255,.35)}
-#islandBody .pid-tag{color:#9d978a;font-size:12px;margin-left:auto}
+#islandBody .pid-tag{color:rgba(235,235,245,.45);font-size:12px;margin-left:auto}
 #islandBody button{font-family:inherit;font-size:13px;padding:6px 14px;margin:4px 4px 0 0;cursor:pointer;
-background:#4a5c44;color:#f4f1e8;border:none;border-radius:4px}
-#islandBody button:disabled{background:#55514a;color:#8a857c;cursor:default}
-#islandBody button.warn{background:#8c3b2e}
-#islandBody button.ghost{background:#3a3730}
+background:var(--primary);color:#fff;border:none;border-radius:var(--radius-sm);transition:background var(--transition-fast)}
+#islandBody button:not(:disabled):hover{background:var(--primary-hover)}
+#islandBody button:disabled{background:rgba(120,120,128,.3);color:rgba(235,235,245,.4);cursor:default}
+#islandBody button.warn{background:var(--red)}
+#islandBody button.ghost{background:rgba(120,120,128,.32)}
+#islandBody button.ghost:not(:disabled):hover{background:rgba(120,120,128,.45)}
 #islandBody .swatches{display:flex;gap:7px;flex-wrap:wrap;margin:6px 0 2px}
 #islandBody .sw{width:26px;height:26px;border-radius:50%;cursor:pointer;border:2px solid transparent;position:relative}
-#islandBody .sw.sel{border-color:#f4f1e8}
+#islandBody .sw.sel{border-color:#fff}
 #islandBody .sw.taken{opacity:.35;cursor:not-allowed}
 #islandBody .statgrid{display:grid;grid-template-columns:1fr 1fr;gap:2px 14px;margin:4px 0}
 #islandBody .statgrid b{font-weight:normal;color:#fff}
-#islandBody .statgrid span{color:#bdb7a8;font-size:12px}
+#islandBody .statgrid span{color:rgba(235,235,245,.6);font-size:12px}
 #islandBody .rid{display:flex;align-items:center;gap:8px}
-#islandBody .rid b{font-size:20px;letter-spacing:4px;font-family:Menlo,Consolas,monospace}
+#islandBody .rid b{font-size:20px;letter-spacing:4px;font-family:var(--font-mono)}
 /* ---- 悬浮提示 / 横幅 ---- */
 #banner{position:fixed;top:60px;left:50%;transform:translateX(-50%);z-index:18;display:none;
-background:rgba(60,52,40,.92);color:#f7f3e8;padding:7px 20px;border-radius:3px;font-size:14px;letter-spacing:1px;max-width:86vw;text-align:center}
+background:var(--material-bar-dark);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);color:#f2f2f7;padding:7px 20px;border-radius:var(--radius-sm);font-size:14px;letter-spacing:1px;max-width:86vw;text-align:center}
 #conflictBanner{position:fixed;top:100px;left:50%;transform:translateX(-50%);z-index:18;display:none;
-background:rgba(150,40,28,.95);color:#fff;padding:8px 20px;border-radius:4px;font-size:13.5px;max-width:88vw;text-align:center;line-height:1.6}
+background:var(--red);color:#fff;padding:8px 20px;border-radius:var(--radius-sm);font-size:13.5px;max-width:88vw;text-align:center;line-height:1.6}
 #peaceBanner{position:fixed;top:100px;left:50%;transform:translateX(-50%);z-index:18;display:none;
-background:rgba(38,70,110,.92);color:#eaf2ff;padding:8px 20px;border-radius:4px;font-size:13.5px;max-width:88vw;text-align:center;line-height:1.6}
+background:var(--primary);color:#fff;padding:8px 20px;border-radius:var(--radius-sm);font-size:13.5px;max-width:88vw;text-align:center;line-height:1.6}
 /* 灵动岛：新消息提醒胶囊（显示 1 秒后收起，转红点） */
 #dipPill{position:fixed;top:12px;left:50%;transform:translateX(-50%) scale(.6);z-index:60;display:none;
-background:rgba(20,22,26,.94);color:#f2f2f2;padding:9px 20px;border-radius:999px;font-size:13px;max-width:86vw;
-white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 4px 18px rgba(0,0,0,.35);
+background:var(--material-bar-dark);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);color:#f2f2f7;padding:9px 20px;border-radius:999px;font-size:13px;max-width:86vw;
+white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:var(--shadow-lg);
 opacity:0;transition:opacity .25s,transform .25s;cursor:pointer}
 #dipPill.show{opacity:1;transform:translateX(-50%) scale(1)}
 .ctab{position:relative}
-.ctab.dot::after{content:"";display:inline-block;width:7px;height:7px;background:#e53935;border-radius:50%;
-margin-left:4px;vertical-align:1px;box-shadow:0 0 0 2px rgba(229,57,53,.25)}
+.ctab.dot::after{content:"";display:inline-block;width:7px;height:7px;background:var(--red);border-radius:50%;
+margin-left:4px;vertical-align:1px;box-shadow:0 0 0 2px rgba(255,59,48,.25)}
 /* ---- 操作面板（桌面右侧 / 手机底部卡） ---- */
 #panel{position:fixed;right:14px;top:70px;width:290px;max-height:calc(100vh - 180px);overflow-y:auto;display:none;
-background:rgba(250,249,244,.97);border:1px solid #b5b0a4;border-radius:4px;z-index:15;padding:12px 14px;
-font-size:13px;color:#26241f;box-shadow:0 3px 14px rgba(0,0,0,.15);line-height:1.7}
+background:var(--material-bar);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);border:1px solid var(--border);border-radius:var(--radius-sm);z-index:15;padding:12px 14px;
+font-size:13px;color:var(--text);box-shadow:var(--shadow-lg);line-height:1.7}
 #panel h3{margin:0 0 4px;font-size:16px}
-#panel .dim{color:#6b675c;font-size:12px}
+#panel .dim{color:var(--text-secondary);font-size:12px}
 #panel .own{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
 #panel button{font-family:inherit;font-size:13px;padding:6px 12px;margin:3px 4px 3px 0;cursor:pointer;
-background:#3e4a3a;color:#f4f1e8;border:none;border-radius:3px}
-#panel button:disabled{background:#a9a79d;cursor:default}
-#panel button.warn{background:#8c3b2e}
-#panel button.ghost{background:#6b675c}
-#panel input{font-family:inherit;font-size:13px;padding:5px 6px;width:95px;border:1px solid #b5b0a4;border-radius:3px}
-#panel .bitem{border-top:1px dashed #d5d1c4;padding:5px 0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+background:var(--primary);color:#fff;border:none;border-radius:var(--radius-sm);transition:background var(--transition-fast)}
+#panel button:not(:disabled):hover{background:var(--primary-hover)}
+#panel button:disabled{opacity:.4;cursor:default}
+#panel button.warn{background:var(--red)}
+#panel button.ghost{background:var(--surface-active);color:var(--text)}
+#panel button.ghost:not(:disabled):hover{background:var(--fill-quaternary)}
+#panel input{font-family:inherit;font-size:13px;padding:5px 6px;width:95px;border:1px solid var(--border-strong);border-radius:var(--radius-sm)}
+#panel .bitem{border-top:1px dashed var(--border);padding:5px 0;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 #panel .bitem .nm{min-width:64px}
-#panel .tag{display:inline-block;background:#e7e3d6;border-radius:2px;padding:0 6px;margin-right:4px;font-size:12px}
-#panel .close{position:absolute;right:8px;top:6px;border:none;background:none;font-size:16px;color:#6b675c;cursor:pointer;padding:2px 6px}
+#panel .tag{display:inline-block;background:var(--fill-quaternary);border-radius:var(--radius-sm);padding:0 6px;margin-right:4px;font-size:12px}
+#panel .close{position:absolute;right:8px;top:6px;border:none;background:none;font-size:16px;color:var(--text-secondary);cursor:pointer;padding:2px 6px;border-radius:var(--radius-sm);transition:background var(--transition-fast)}
+#panel .close:hover{background:var(--surface-hover);color:var(--text)}
 /* 手机：面板变底部卡片 */
 @media (max-width:720px), (pointer:coarse){
   #panel{left:10px;right:10px;top:auto;bottom:10px;width:auto;max-height:46vh}
@@ -85,53 +91,62 @@ background:#3e4a3a;color:#f4f1e8;border:none;border-radius:3px}
 }
 /* ---- 聊天 ---- */
 #chatBox{position:fixed;left:14px;bottom:14px;width:300px;z-index:14;display:flex;flex-direction:column;
-background:rgba(250,249,244,.96);border:1px solid #b5b0a4;border-radius:4px;box-shadow:0 3px 14px rgba(0,0,0,.12)}
-#chatHead{padding:6px 12px;font-size:13px;color:#3e4a3a;border-bottom:1px solid #d5d1c4;cursor:pointer;user-select:none}
+background:var(--material-bar);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);border:1px solid var(--border);border-radius:var(--radius-sm);box-shadow:var(--shadow)}
+#chatHead{padding:6px 12px;font-size:13px;color:var(--primary);border-bottom:1px solid var(--border);cursor:pointer;user-select:none}
 #chatBody{display:none;flex-direction:column}
 #chatBody.open{display:flex}
 #chatTabs{display:flex;gap:4px;padding:4px 8px 0}
-.ctab{font-size:12px;padding:3px 10px;border-radius:3px 3px 0 0;cursor:pointer;color:#6b675c;border:1px solid transparent}
-.ctab.sel{background:#e7e2d4;color:#26241f;font-weight:bold}
-.ctab b{color:#8c3b2e}
-#msgs{height:160px;overflow-y:auto;padding:6px 10px;font-size:13px;color:#26241f;line-height:1.5}
-#msgs .who{color:#3e4a3a;font-weight:bold}
+.ctab{font-size:12px;padding:3px 10px;border-radius:var(--radius-sm) var(--radius-sm) 0 0;cursor:pointer;color:var(--text-secondary);border:1px solid transparent;transition:background var(--transition-fast)}
+.ctab:not(.sel):hover{background:var(--surface-hover)}
+.ctab.sel{background:var(--fill-quaternary);color:var(--text);font-weight:bold}
+.ctab b{color:var(--red)}
+#msgs{height:160px;overflow-y:auto;padding:6px 10px;font-size:13px;color:var(--text);line-height:1.5}
+#msgs .who{color:var(--primary);font-weight:bold}
 #convArea{height:160px;overflow-y:auto;padding:6px 10px;font-size:13px}
-.convItem{display:flex;justify-content:space-between;align-items:center;padding:4px 6px;border-radius:3px;cursor:pointer}
-.convItem:hover{background:#e7e2d4}
-.convItem .badge{background:#8c3b2e;color:#fff;border-radius:8px;padding:0 6px;font-size:11px}
-.convSec{color:#9d978a;font-size:11px;margin:6px 0 2px}
-.pbtn{display:inline-block;background:#e7e2d4;border:none;border-radius:3px;padding:2px 8px;margin:2px 4px 2px 0;font-size:12px;cursor:pointer;font-family:inherit}
-#chatRow{display:flex;border-top:1px solid #d5d1c4}
+.convItem{display:flex;justify-content:space-between;align-items:center;padding:4px 6px;border-radius:var(--radius-sm);cursor:pointer}
+.convItem:hover{background:var(--surface-hover)}
+.convItem .badge{background:var(--red);color:#fff;border-radius:8px;padding:0 6px;font-size:11px}
+.convSec{color:var(--text-tertiary);font-size:11px;margin:6px 0 2px}
+.pbtn{display:inline-block;background:var(--surface-active);border:none;border-radius:var(--radius-sm);padding:2px 8px;margin:2px 4px 2px 0;font-size:12px;cursor:pointer;font-family:inherit;transition:background var(--transition-fast)}
+.pbtn:hover{background:var(--fill-quaternary)}
+#chatRow{display:flex;border-top:1px solid var(--border)}
 #chatIn{flex:1;border:none;padding:8px 10px;font-family:inherit;font-size:13px;background:transparent;outline:none}
-#chatSend{border:none;background:#3e4a3a;color:#f4f1e8;padding:0 14px;cursor:pointer;font-family:inherit}
+#chatSend{border:none;background:var(--primary);color:#fff;padding:0 14px;cursor:pointer;font-family:inherit;transition:background var(--transition-fast)}
+#chatSend:hover{background:var(--primary-hover)}
 /* ---- 外交会话弹窗 ---- */
-#dmModal{position:fixed;inset:0;z-index:40;display:none;background:rgba(20,18,15,.55)}
+#dmModal{position:fixed;inset:0;z-index:40;display:none;background:var(--material-overlay)}
 #dmModal .card{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
-background:#faf9f4;border-radius:8px;padding:14px 16px;box-shadow:0 8px 40px rgba(0,0,0,.35);width:min(420px,92vw)}
-#dmHead{display:flex;justify-content:space-between;align-items:center;font-weight:bold;font-size:15px;color:#26241f}
-#dmMsgs{height:220px;overflow-y:auto;padding:8px 4px;font-size:13px;line-height:1.5;color:#26241f}
-#dmMsgs .who{font-weight:bold;color:#3e4a3a}
-#dmReqBanner{background:#efe4c8;border-radius:4px;padding:6px 8px;margin:6px 0;font-size:13px;display:none}
-#dmRow{display:flex;border-top:1px solid #d5d1c4;margin-top:6px;padding-top:6px}
-#dmIn{flex:1;border:1px solid #c9c4b6;border-radius:3px;padding:6px 8px;font-family:inherit;font-size:13px;outline:none}
+background:var(--surface);color:var(--text);border-radius:var(--radius-lg);padding:14px 16px;box-shadow:var(--shadow-xl);width:min(420px,92vw)}
+#dmHead{display:flex;justify-content:space-between;align-items:center;font-weight:bold;font-size:15px;color:var(--text)}
+#dmMsgs{height:220px;overflow-y:auto;padding:8px 4px;font-size:13px;line-height:1.5;color:var(--text)}
+#dmMsgs .who{font-weight:bold;color:var(--primary)}
+#dmReqBanner{background:var(--orange-bg);border-radius:var(--radius-sm);padding:6px 8px;margin:6px 0;font-size:13px;display:none}
+#dmRow{display:flex;border-top:1px solid var(--border);margin-top:6px;padding-top:6px}
+#dmIn{flex:1;border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 8px;font-family:inherit;font-size:13px;outline:none}
 /* ---- 建群弹窗 ---- */
-#grpModal{position:fixed;inset:0;z-index:41;display:none;background:rgba(20,18,15,.55)}
+#grpModal{position:fixed;inset:0;z-index:41;display:none;background:var(--material-overlay)}
 #grpModal .card{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
-background:#faf9f4;border-radius:8px;padding:16px 20px;box-shadow:0 8px 40px rgba(0,0,0,.35);width:min(360px,92vw)}
+background:var(--surface);color:var(--text);border-radius:var(--radius-lg);padding:16px 20px;box-shadow:var(--shadow-xl);width:min(360px,92vw)}
 #grpModal .mrow{display:flex;align-items:center;gap:6px;margin:3px 0;font-size:13px}
-#grpName{width:100%;border:1px solid #c9c4b6;border-radius:3px;padding:6px 8px;font-family:inherit;font-size:13px;outline:none}
+#grpName{width:100%;border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 8px;font-family:inherit;font-size:13px;outline:none}
+/* 弹窗按钮（原本无样式，统一为填充式主按钮/灰色次按钮） */
+#dmModal .card button,#grpModal .card button{font-family:var(--font);font-size:13px;padding:6px 14px;margin:3px 4px 3px 0;cursor:pointer;border:none;border-radius:var(--radius-sm);background:var(--primary);color:#fff;transition:background var(--transition-fast)}
+#dmModal .card button:not(:disabled):hover,#grpModal .card button:not(:disabled):hover{background:var(--primary-hover)}
+#dmModal .card button.ghost,#grpModal .card button.ghost{background:var(--surface-active);color:var(--text)}
+#dmModal .card button.ghost:not(:disabled):hover,#grpModal .card button.ghost:not(:disabled):hover{background:var(--fill-quaternary)}
+#dmModal .card #chatSend{padding:0 14px;margin:0}
 /* ---- 提示气泡 ---- */
 #toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);display:none;z-index:30;
-background:rgba(140,59,46,.94);color:#fff;padding:8px 18px;border-radius:3px;font-size:14px;max-width:86vw;text-align:center}
+background:rgba(30,30,30,.95);color:#fff;padding:8px 18px;border-radius:var(--radius-sm);font-size:14px;max-width:86vw;text-align:center}
 /* ---- 主题色弹窗 ---- */
-#colorModal{position:fixed;inset:0;z-index:40;display:none;background:rgba(20,18,15,.55)}
+#colorModal{position:fixed;inset:0;z-index:40;display:none;background:var(--material-overlay)}
 #colorModal .card{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
-background:#faf9f4;border-radius:8px;padding:22px 26px;box-shadow:0 8px 40px rgba(0,0,0,.35);text-align:center;max-width:92vw}
+background:var(--surface);color:var(--text);border-radius:var(--radius-lg);padding:22px 26px;box-shadow:var(--shadow-xl);text-align:center;max-width:92vw}
 #colorModal h3{margin:0 0 4px;font-size:17px}
-#colorModal .dim{color:#6b675c;font-size:12.5px;margin-bottom:12px}
+#colorModal .dim{color:var(--text-secondary);font-size:12.5px;margin-bottom:12px}
 #colorModal .grid{display:grid;grid-template-columns:repeat(6,44px);gap:10px;justify-content:center}
 #colorModal .sw{width:44px;height:44px;border-radius:50%;cursor:pointer;border:3px solid transparent;position:relative}
-#colorModal .sw.sel{border-color:#26241f}
+#colorModal .sw.sel{border-color:var(--text)}
 #colorModal .sw.taken{opacity:.3;cursor:not-allowed}
 #colorModal .sw.taken::after{content:"✕";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:18px}
 </style>
@@ -145,7 +160,7 @@ background:#faf9f4;border-radius:8px;padding:22px 26px;box-shadow:0 8px 40px rgb
 <div id="island">
   <div id="islandPill" onclick="toggleIsland()">
     <span class="pi">🏰</span><b id="pillText">等待中…</b><span class="stat" id="pillStat"></span>
-    <span style="font-size:11px;color:#8a857c;margin-left:2px" id="pillHint">展开</span>
+    <span style="font-size:11px;color:rgba(235,235,245,.6);margin-left:2px" id="pillHint">展开</span>
   </div>
   <div id="islandBody"></div>
 </div>
@@ -178,7 +193,7 @@ background:#faf9f4;border-radius:8px;padding:22px 26px;box-shadow:0 8px 40px rgb
     <h3>选择你的主题色</h3>
     <div class="dim">一个颜色只能一人使用 · 先到先得 · 蓝色与白色留给海洋和大地</div>
     <div class="grid" id="colorGrid"></div>
-    <div style="margin-top:14px"><button class="ghost" style="font-family:inherit;padding:6px 16px;border:none;border-radius:3px;background:#6b675c;color:#f4f1e8;cursor:pointer" onclick="closeColorModal()">稍后再说</button></div>
+    <div style="margin-top:14px"><button class="ghost" style="font-family:inherit;padding:6px 16px;border:none;border-radius:var(--radius-sm);background:var(--surface-active);color:var(--text);cursor:pointer" onclick="closeColorModal()">稍后再说</button></div>
   </div>
 </div>
 <!-- 外交会话弹窗 -->
@@ -196,7 +211,7 @@ background:#faf9f4;border-radius:8px;padding:22px 26px;box-shadow:0 8px 40px rgb
   <div class="card">
     <h3 style="margin:0 0 8px">发起群聊</h3>
     <input id="grpName" placeholder="群名称" maxlength="20">
-    <div style="margin:8px 0 4px;font-size:12px;color:#6b675c">选择成员（自己自动入群并成为群主）：</div>
+    <div style="margin:8px 0 4px;font-size:12px;color:var(--text-secondary)">选择成员（自己自动入群并成为群主）：</div>
     <div id="grpMembers"></div>
     <div style="margin-top:10px;display:flex;gap:8px">
       <button onclick="confirmGroup()">创建群聊</button>
@@ -459,9 +474,9 @@ function renderIsland(){
     }
     if(isHost()){
       h+='<div style="margin-top:10px"><button onclick="hostStart()">▶ 开始游戏</button>'
-        +'<span class="dim" style="color:#9d978a;font-size:12px;margin-left:6px">重复选地将要求重选</span></div>';
+        +'<span class="dim" style="color:var(--text-tertiary);font-size:12px;margin-left:6px">重复选地将要求重选</span></div>';
     }else{
-      h+='<div style="color:#9d978a;font-size:12px;margin-top:8px">等待房主开始游戏…</div>';
+      h+='<div style="color:var(--text-tertiary);font-size:12px;margin-top:8px">等待房主开始游戏…</div>';
     }
     h+='<div style="margin-top:6px"><button class="ghost" onclick="toggleSpectate()">转观战</button></div>';
   }else if(PHASE==="playing"||PHASE==="finished"){
@@ -493,7 +508,7 @@ function renderIsland(){
         +SUMMARY.alive.map(a=>esc(a.name)+" "+a.land).join(" · ")+'</div>';
     }
   }else{
-    h+='<div style="color:#9d978a">连接中…</div>';
+    h+='<div style="color:var(--text-tertiary)">连接中…</div>';
   }
   // 房间号邀请
   h+='<h4>房间</h4><div class="rid"><b>'+esc(ROOM_ID)+'</b>'
@@ -788,14 +803,14 @@ function penTxt(kind,pid){const p=(DIP_TREATIES.penalties||[]).find(x=>x.kind===
   if(T.techshares&&T.techshares.length)for(const x of T.techshares)h+='<div><span class="pbtn">🔬 技术共享：'+esc(pname(x.pid))+(x.secret?' 🔒秘密':'')+penTxt('techshare',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'techshare\')">终止</button></div>';
   if(T.guarantees&&T.guarantees.length)for(const x of T.guarantees)h+='<div><span class="pbtn">🛡 '+(x.dir==="out"?"我为":"获得")+' '+esc(pname(x.other))+(x.dir==="out"?" 提供安全保证":" 的安全保证")+(x.secret?' 🔒秘密':'')+penTxt('guarantee',x.other)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.other+'\',\'guarantee\')">解除</button></div>';
   if(T.armlimits&&T.armlimits.length)for(const x of T.armlimits)h+='<div><span class="pbtn">🎖 军备限制：与 '+esc(pname(x.other))+'（双方总兵力 ≤'+fmt(x.cap)+'）'+(x.secret?' 🔒秘密':'')+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.other+'\',\'armlimit\')">解除</button></div>';
-  if(T.wars.length)for(const pid of T.wars)h+='<div><span class="pbtn" style="color:#ff8a80">⚔ 交战中：'+esc(pname(pid))+'</span> <button class="pbtn" onclick="quickProp(\''+pid+'\',\'ceasefire\')">🕊 提议停战</button></div>';
+  if(T.wars.length)for(const pid of T.wars)h+='<div><span class="pbtn" style="color:var(--red)">⚔ 交战中：'+esc(pname(pid))+'</span> <button class="pbtn" onclick="quickProp(\''+pid+'\',\'ceasefire\')">🕊 提议停战</button></div>';
   if(T.leases&&T.leases.length)for(const l of T.leases)h+='<div><span class="pbtn">🏘 '+(l.dir==="out"?"出租":"租用")+'地块#'+l.region+'（对 '+esc(pname(l.other))+'，剩 '+Math.round(l.left/60)+' 分钟）</span> <button class="pbtn" onclick="dipLeaseEnd('+l.region+')">提前终止</button></div>';
   if(T.loans&&T.loans.length)for(const ln of T.loans)h+='<div><span class="pbtn">💰 '+(ln.dir==="out"?"待收贷":"待还款")+'：'+esc(pname(ln.other))+' 剩 '+fmt(ln.remain)+' 元（'+Math.round(ln.left/60)+' 分钟）</span> <button class="pbtn" onclick="dipLoanAction('+ln.id+',\''+(ln.dir==="out"?"forgive":"repay")+'\')">'+(ln.dir==="out"?"免除":"还清")+'</button></div>';
   if(T.intel&&T.intel.length)for(const it of T.intel)h+='<div><span class="pbtn">🕵 已渗透 '+esc(pname(it.about))+' 军情（剩 '+Math.round(it.left/60)+' 分钟）</span></div>';
   if(T.tributes.length)for(const t of T.tributes)h+='<div><span class="pbtn">💰 岁币'+(t.dir==="out"?" 我方支付":" 对方支付")+'：'+esc(pname(t.other))+' 每秒 '+fmt(t.rate)+' 元（剩 '+Math.round(t.left/60)+' 分钟）</span> <button class="pbtn" onclick="dipTributeStop('+t.id+')">终止</button></div>';
   if(T.sanctions&&T.sanctions.length)for(const s of T.sanctions){
     if(s.role==="member")h+='<div><span class="pbtn">🚫 制裁 '+esc(pname(s.target))+' 中（我方每秒出资 '+fmt(s.rate)+' 元，'+s.members+' 方参与，目标收入 -'+s.pct+'%，剩 '+Math.round(s.left/60)+' 分钟）</span> <button class="pbtn" onclick="dipSanctionLeave('+s.id+')">退出</button></div>';
-    else h+='<div><span class="pbtn" style="color:#ff8a80">🚫 被制裁：收入 -'+s.pct+'%（'+s.members+' 方参与，剩 '+Math.round(s.left/60)+' 分钟）</span></div>';
+    else h+='<div><span class="pbtn" style="color:var(--red)">🚫 被制裁：收入 -'+s.pct+'%（'+s.members+' 方参与，剩 '+Math.round(s.left/60)+' 分钟）</span></div>';
   }
   if(T.mercs&&T.mercs.length)for(const m of T.mercs)h+='<div><span class="pbtn">🪖 '+(m.dir==="out"?"出借军团":"雇佣军团")+'（'+m.troops+' 兵，剩 '+Math.round(m.left/60)+' 分钟）</span> <button class="pbtn" onclick="dipMercEnd('+m.aid+')">提前解约</button></div>';
   if(T.dmz&&T.dmz.length)for(const d of T.dmz)h+='<div><span class="pbtn">🚧 非军事区：地块#'+d.region+'（双方禁征兵/建堡垒/进驻，剩 '+Math.round(d.left/60)+' 分钟）</span></div>';
@@ -1157,7 +1172,7 @@ function renderDm(){
   document.getElementById("dmTitle").textContent=(c.type==="group"?"👥 ":"")+"与 "+convName(c)+" 的会话";
   let h="";
   for(const m of (DIP_HIST[DIP_CUR]||[])){
-    h+='<div><span class="who" style="color:'+(pColor(m.pid)||"#3e4a3a")+'">'+esc(m.name)+':</span> '+esc(m.msg)+'</div>';
+    h+='<div><span class="who" style="color:'+(pColor(m.pid)||"var(--primary)")+'">'+esc(m.name)+':</span> '+esc(m.msg)+'</div>';
   }
   setHTMLIfChanged(msgs,h);msgs.scrollTop=msgs.scrollHeight;
   // 入群申请审批（现有成员可见）
@@ -1179,7 +1194,7 @@ function renderDm(){
     const isOwner=c.owner===mine;
     if(!c.members.includes(mine)){mh+='<div style="margin:6px 0"><button onclick="reqJoin(\''+c.id+'\')">🙋 申请入群</button></div>'}
     else{
-      mh+='<div style="margin:6px 0;font-size:12px;color:#6b675c">成员：'
+      mh+='<div style="margin:6px 0;font-size:12px;color:var(--text-secondary)">成员：'
         +c.members.map(m=>esc((PLAYERS[m]||{}).name||m)).join("、")+'</div>';
       mh+='<div><button class="ghost" onclick="leaveGroup(\''+c.id+'\')">退出群聊</button>';
       if(isOwner){
@@ -1921,11 +1936,13 @@ function drawUnits(){
     }
   }
   if(MOVE_MODE){
-    ctx.font="13px 'Songti SC',serif";ctx.textAlign="center";ctx.textBaseline="top";
+    ctx.font="13px -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif";ctx.textAlign="center";ctx.textBaseline="top";
     const msg="点击目的地出兵（右键/ESC取消）";
+    // 文字色读语义令牌（--text），描边反白兜底保证任意底图可读
+    const _tcol=getComputedStyle(document.documentElement).getPropertyValue('--text').trim()||'#3e4a3a';
     ctx.lineWidth=3;ctx.strokeStyle="rgba(250,248,242,.9)";
     ctx.strokeText(msg,cv.width/DPR/2,cv.height/DPR-34);
-    ctx.fillStyle="#3e4a3a";ctx.fillText(msg,cv.width/DPR/2,cv.height/DPR-34);
+    ctx.fillStyle=_tcol;ctx.fillText(msg,cv.width/DPR/2,cv.height/DPR-34);
   }
 }
 function drawOverlay(){
@@ -1988,7 +2005,7 @@ function drawScale(vw,vh){
   ctx.beginPath();
   ctx.moveTo(x1,y1-5);ctx.lineTo(x1,y1);ctx.lineTo(x2,y1);ctx.lineTo(x2,y1-5);
   ctx.stroke();
-  ctx.font="12px 'Songti SC','STSong','SimSun',serif";
+  ctx.font="12px -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif";
   ctx.textAlign="center";ctx.textBaseline="bottom";
   const la=Math.abs(lat);
   const latStr=la<0.5?"0°":Math.round(la)+"°"+(lat>=0?"N":"S");
@@ -2310,12 +2327,12 @@ function renderPanel(){
   }
   if(BATTLES[SEL]){
     const b=BATTLES[SEL];
-    h+='<div style="color:#8c3b2e">⚔ 交战中: '+esc((PLAYERS[b.atk_pid]||{}).name||"?")+" "+fmt(b.atk_troops)
+    h+='<div style="color:var(--red)">⚔ 交战中: '+esc((PLAYERS[b.atk_pid]||{}).name||"?")+" "+fmt(b.atk_troops)
       +" vs "+fmt(b.def_troops)+" "+esc((PLAYERS[b.def_pid]||{}).name||"?")+'</div>';
   }
   if(PEND_SEND&&PEND_SEND.to===SEL){
     const st=(MY&&MY.mine&&MY.mine[PEND_SEND.from])?MY.mine[PEND_SEND.from].troops:0;
-    h+='<div style="background:#efe9db;border-radius:3px;padding:6px 8px;margin-top:6px">向 <b>'+esc(rg.n)
+    h+='<div style="background:var(--fill-quaternary);border-radius:var(--radius-sm);padding:6px 8px;margin-top:6px">向 <b>'+esc(rg.n)
       +'</b> 出兵（出发地驻军 '+fmt(st)+'）</div>'
       +'<div><input id="sendCount" type="number" min="1" max="'+st+'" value="'+st+'">'
       +'<button onclick="confirmSend()">确认出兵</button>'
@@ -2332,14 +2349,14 @@ function renderPanel(){
     // 他人地块：人口可见（地图全明），军情默认雾
     const it=INTEL[SEL]&&INTEL[SEL].info;
     if(it&&it.pop_approx!==undefined){
-      if(it.mil_fog)h+='<div class="dim">情报：人口约 '+fmt(it.pop_approx)+' · <b style="color:#6b6353">驻军情报：雾 🔒</b></div>';
+      if(it.mil_fog)h+='<div class="dim">情报：人口约 '+fmt(it.pop_approx)+' · <b style="color:var(--text-secondary)">驻军情报：雾 🔒</b></div>';
       else h+='<div class="dim">情报：人口约 '+fmt(it.pop_approx)+' · 驻军约 '+fmt(it.troops_approx)+' · 设施 '+it.b_cnt+' 座</div>';
     }else{
       h+='<div class="dim">情报收集中…</div>';
       socket.emit("mm_region_info",{room_id:ROOM_ID,player_id:MY_PID,region:SEL});
     }
   }
-  h+='<hr style="border:none;border-top:1px solid #d5d1c4;margin:8px 0">';
+  h+='<hr style="border:none;border-top:1px solid var(--border);margin:8px 0">';
   if(mineR){
     if(!mineR.conquest){
       const cap=Math.max(0,Math.floor(mineR.pop*0.2-mineR.recruited));
@@ -2380,7 +2397,7 @@ function renderPanel(){
     }
     h+='<div style="margin-top:4px"><button class="ghost" onclick="openDipForm({type:\'trade\',giveRegion:'+SEL+',giveSrc:'+SEL+'})">📜 提案（出此地 / 此地驻军）</button></div>';
     if(MOVE_MODE&&MOVE_MODE.from===SEL){
-      h+='<div style="color:#8c3b2e">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>';
+      h+='<div style="color:var(--red)">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>';
     }
   }else if(opid==null){
     const price=Math.round(rg.a*(MY&&MY.colonize_price||1));
@@ -2391,7 +2408,7 @@ function renderPanel(){
   }else if(opid!==MY_PID){
     h+='<div class="dim">他人地块：从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
     if(DIP_TREATIES.wars&&DIP_TREATIES.wars.indexOf(opid)>=0){
-      h+='<div style="margin-top:4px"><span class="pbtn" style="color:#ff8a80">⚔ 与 '+esc((PLAYERS[opid]||{}).name||opid)+' 交战中</span>'
+      h+='<div style="margin-top:4px"><span class="pbtn" style="color:var(--red)">⚔ 与 '+esc((PLAYERS[opid]||{}).name||opid)+' 交战中</span>'
         +'<button class="ghost" onclick="quickProp(\''+opid+'\',\'ceasefire\')">🕊 提议停战</button></div>';
     }else if((PLAYERS[opid]||{}).alive!==false){
       h+='<div style="margin-top:4px"><button class="ghost" onclick="quickWar(\''+opid+'\')">⚔ 对其宣战</button>'
@@ -2406,11 +2423,11 @@ function renderPanel(){
 // ---------- 启动 ----------
 window.addEventListener("error",e=>{
   hud.textContent="运行错误: "+(e.message||e.type)+" @"+(e.lineno||"?")+"行";
-  hud.style.background="rgba(255,220,200,.95)";
+  hud.style.background="var(--red-bg)";hud.style.color="var(--red)";
 });
 window.addEventListener("unhandledrejection",e=>{
   hud.textContent="异步错误: "+((e.reason&&e.reason.message)||e.reason||"unknown");
-  hud.style.background="rgba(255,220,200,.95)";
+  hud.style.background="var(--red-bg)";hud.style.color="var(--red)";
 });
 (async function(){
   const T0=performance.now();

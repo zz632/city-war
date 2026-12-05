@@ -1,53 +1,11 @@
 /* ===== 城池战争 - Clean Modern UI ===== */
-
-:root {
-    --bg: #F5F5F7;
-    --surface: #FFFFFF;
-    --surface-hover: #F8F8FA;
-    --surface-active: #F0F0F2;
-    --border: rgba(0,0,0,0.08);
-    --border-strong: rgba(0,0,0,0.15);
-
-    --text: #1D1D1F;
-    --text-secondary: #6E6E73;
-    --text-tertiary: #AEAEB2;
-    --text-on-bg: #1D1D1F;
-    --text-on-bg-secondary: #6E6E73;
-    --text-on-bg-tertiary: #AEAEB2;
-
-    --primary: #007AFF;
-    --primary-hover: #0062CC;
-    --primary-bg: rgba(0,122,255,0.08);
-    --green: #34C759;
-    --green-bg: rgba(52,199,89,0.08);
-    --red: #FF3B30;
-    --red-bg: rgba(255,59,48,0.08);
-    --orange: #FF9500;
-    --orange-bg: rgba(255,149,0,0.08);
-    --gold: #FFCC00;
-    --purple: #AF52DE;
-    --purple-bg: rgba(175,82,222,0.08);
-    --teal: #5AC8FA;
-    --pink: #FF2D55;
-
-    --shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
-    --shadow: 0 2px 8px rgba(0,0,0,0.06), 0 0 1px rgba(0,0,0,0.04);
-    --shadow-lg: 0 8px 24px rgba(0,0,0,0.08), 0 0 1px rgba(0,0,0,0.06);
-    --shadow-xl: 0 16px 48px rgba(0,0,0,0.1), 0 0 1px rgba(0,0,0,0.08);
-
-    --radius: 12px;
-    --radius-sm: 8px;
-    --radius-lg: 16px;
-    --radius-xl: 20px;
-
-    --transition: .2s ease;
-    --transition-fast: .15s ease;
-}
+/* 设计令牌（颜色/字体/圆角/阴影/材质）统一由 apple.css 提供（Apple HIG 规范层），
+   本文件只负责组件布局；浅色/深色外观由 apple.css 跟随系统切换 */
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
 body {
-    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Helvetica Neue', 'PingFang SC', sans-serif;
+    font-family: var(--font);
     background: var(--bg);
     background-size: cover;
     background-position: center;
@@ -196,7 +154,7 @@ body {
 .btn-red { background: var(--red); color: #fff; box-shadow: 0 1px 3px rgba(255,59,48,.25); }
 .btn-red:hover { background: #E0342B; }
 
-.btn-gold { background: linear-gradient(135deg, #f5b942, #d97706); color: #fff; box-shadow: 0 2px 8px rgba(217,119,6,.35); }
+.btn-gold { background: var(--gold); color: #000; box-shadow: var(--shadow-sm); }
 .btn-gold:hover { filter: brightness(.92); }
 
 .btn-block { width: 100%; }
@@ -500,8 +458,8 @@ body {
 .gv-p-action { color: var(--orange); font-size: 11px; }
 .gv-p-cities { color: var(--primary); font-weight: 600; font-size: 11px; text-align: right; }
 .gv-p-skills { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 3px; }
-.gv-p-skill { padding: 1px 6px; font-size: 9px; border-radius: 4px; background: var(--orange-bg); color: var(--orange); }
-.gv-p-ally { grid-column: 2 / -1; font-size: 10px; color: var(--green); }
+.gv-p-skill { padding: 1px 6px; font-size: var(--type-caption2); border-radius: 4px; background: var(--orange-bg); color: var(--orange); }
+.gv-p-ally { grid-column: 2 / -1; font-size: var(--type-caption2); color: var(--green); }
 .gv-sys { margin: 8px 0; padding: 10px 12px; background: var(--purple-bg); border: 1px solid rgba(175,82,222,.08); border-radius: var(--radius-sm); }
 .gv-sys-title { font-size: 11px; font-weight: 700; color: var(--purple); margin-bottom: 5px; display: flex; align-items: center; gap: 4px; }
 .gv-sys-row { display: flex; justify-content: space-between; padding: 2px 0; font-size: 11px; color: var(--text-secondary); }
@@ -512,18 +470,18 @@ body {
 .gv-ch.empty { border-color: var(--border); background: var(--surface-active); opacity: .4; }
 .gv-ch.boom { border-color: var(--red); background: var(--red-bg); color: var(--red); }
 .gv-log { margin-top: 4px; }
-.gv-log-label { font-size: 10px; font-weight: 700; color: var(--text-secondary); letter-spacing: .5px; padding: 4px 0; border-bottom: 1px solid var(--border); margin-bottom: 2px; }
+.gv-log-label { font-size: var(--type-caption2); font-weight: 700; color: var(--text-secondary); letter-spacing: .5px; padding: 4px 0; border-bottom: 1px solid var(--border); margin-bottom: 2px; }
 .gv-log-entry { display: grid; grid-template-columns: 28px 14px 1fr; gap: 4px; padding: 4px 0; font-size: 11px; border-bottom: 1px solid var(--border); }
 .gv-log-entry:last-child { border-bottom: none; }
-.gv-lr { color: var(--primary); font-weight: 700; font-size: 10px; opacity: .5; }
+.gv-lr { color: var(--primary); font-weight: 700; font-size: var(--type-caption2); opacity: .5; }
 .gv-li { text-align: center; }
 .gv-lt { word-break: break-all; }
-.gv-more { padding: 4px 0; text-align: center; font-size: 10px; color: var(--text-tertiary); }
+.gv-more { padding: 4px 0; text-align: center; font-size: var(--type-caption2); color: var(--text-tertiary); }
 
 /* ===== 设置面板 ===== */
 .settings-btn {
     position: fixed; top: 16px; right: 16px; z-index: 500;
-    width: 38px; height: 38px; border-radius: 50%;
+    width: 44px; height: 44px; border-radius: 50%;
     border: 1px solid var(--border);
     background: var(--surface);
     cursor: pointer; display: flex; align-items: center; justify-content: center;
@@ -884,11 +842,11 @@ body {
 ::-webkit-scrollbar { width: 5px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(0,0,0,.2); }
+::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
 
 /* ===== game 顶栏 & 帮助 & 聊天 ===== */
 .game-topbar { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; }
-.topbar-icon-btn { width:38px; height:38px; border-radius:50%; border:1px solid var(--border); background:var(--surface); cursor:pointer; display:flex; align-items:center; justify-content:center; transition:all var(--transition-fast); box-shadow:var(--shadow-sm); flex-shrink:0; }
+.topbar-icon-btn { width:44px; height:44px; border-radius:50%; border:1px solid var(--border); background:var(--surface); cursor:pointer; display:flex; align-items:center; justify-content:center; transition:all var(--transition-fast); box-shadow:var(--shadow-sm); flex-shrink:0; }
 .topbar-icon-btn:hover { background:var(--surface-hover); transform:scale(1.05); }
 .topbar-icon-btn svg { width:18px; height:18px; stroke:var(--text-secondary); fill:none; stroke-width:1.6; }
 .game-topbar-room { flex:1; display:flex; align-items:center; justify-content:center; gap:6px; font-weight:700; color:var(--primary); font-size:15px; letter-spacing:.5px; min-width:0; }

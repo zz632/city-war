@@ -4,13 +4,38 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>世界底图预览</title>
+<link rel="stylesheet" href="/static/css/apple.css?v=1">
 <style>
-html,body{margin:0;height:100%;background:#a6cbe2;overflow:hidden}
+/* 地图绘制专用色板（canvas 无法直接用 var()，JS 启动时读取；跟随系统深浅色切换） */
+:root{
+    --sea:#a6cbe2;
+    --land-stroke:rgba(70,68,60,.35);
+    --hover-fill:rgba(140,158,128,.55);
+    --scale-ink:#33302a;
+    --scale-halo:rgba(250,248,242,.85);
+    --hud-error-bg:rgba(255,220,200,.95);
+    --land-0:#f3f0e7;--land-1:#f0ede3;--land-2:#f4f1e9;--land-3:#efece2;
+    --land-4:#f2efe5;--land-5:#edeade;--land-6:#f1eee4;--land-7:#eeebdf;
+}
+@media (prefers-color-scheme: dark){
+    :root{
+        --sea:#122c46;
+        --land-stroke:rgba(170,190,210,.16);
+        --hover-fill:rgba(90,160,220,.42);
+        --scale-ink:#e8e6e0;
+        --scale-halo:rgba(10,14,20,.85);
+        --hud-error-bg:rgba(94,55,38,.95);
+        --land-0:#2c3441;--land-1:#29313d;--land-2:#2e3643;--land-3:#28303b;
+        --land-4:#2d3540;--land-5:#272f3a;--land-6:#2c3440;--land-7:#2a323d;
+    }
+}
+html,body{margin:0;height:100%;background:var(--sea);overflow:hidden}
 #cv{display:block;cursor:grab;touch-action:none}
-#hud{position:fixed;top:12px;left:12px;background:rgba(250,249,244,.93);border:1px solid #b5b0a4;
-padding:7px 12px;font:13px/1.6 "Songti SC","STSong","SimSun",serif;color:#26241f;pointer-events:none;letter-spacing:.5px}
-#tip{position:fixed;display:none;background:rgba(32,30,26,.9);color:#f4f1e8;padding:6px 10px;
-font:13px/1.5 "Songti SC","STSong",serif;pointer-events:none;z-index:9;border-radius:2px;max-width:260px}
+#hud{position:fixed;top:12px;left:12px;background:var(--material-bar);border:1px solid var(--border);
+-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);
+padding:7px 12px;font:13px/1.6 var(--font);color:var(--text);pointer-events:none;letter-spacing:.5px}
+#tip{position:fixed;display:none;background:var(--text);color:var(--surface);padding:6px 10px;
+font:13px/1.5 var(--font);pointer-events:none;z-index:9;border-radius:var(--radius-sm);max-width:260px}
 </style>
 </head>
 <body>
@@ -26,8 +51,18 @@ const H=Math.round((VTOP-VBOT)*PPR);
 const Y_SHIFT=(VTOP-Math.log(Math.tan(Math.PI/4+(78*Math.PI/180)/2)))*PPR;  // 数据原点平移量: 二进制数据 y=0 对应 78°N, 视图原点改在 85°N, 加载时全体 y += Y_SHIFT(≈+573px)
 function X(lon){return (lon+180)*Math.PI/180*PPR}
 function Y(lat){const t=Math.max(-60,Math.min(85,lat));return (VTOP-Math.log(Math.tan(Math.PI/4+(t*Math.PI/180)/2)))*PPR}
-const PAL=["#f3f0e7","#f0ede3","#f4f1e9","#efece2","#f2efe5","#edeade","#f1eee4","#eeebdf"];
-const HOV="rgba(140,158,128,.55)";
+// 绘制色板全部来自 CSS 变量（浅/深色自动切换；canvas 无法直接用 var()，这里读取令牌值）
+const cssVar=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let PAL=[],HOV="",SEAC="",LAND_STROKE="",SCALE_INK="",SCALE_HALO="",FONT="";
+function applyTheme(){
+  PAL=[0,1,2,3,4,5,6,7].map(i=>cssVar("--land-"+i));
+  HOV=cssVar("--hover-fill");SEAC=cssVar("--sea");LAND_STROKE=cssVar("--land-stroke");
+  SCALE_INK=cssVar("--scale-ink");SCALE_HALO=cssVar("--scale-halo");FONT=cssVar("--font");
+}
+applyTheme();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change",()=>{
+  applyTheme();snap=null;snapJob=null;startSnapBuild();schedule();   // 重烤快照并重绘
+});
 const cv=document.getElementById("cv");
 let ctx=cv.getContext("2d");   // let: 生成整图快照时临时切换到离屏画布
 const hud=document.getElementById("hud"),tip=document.getElementById("tip");
@@ -406,7 +441,7 @@ function addRings(g,i){  // 向画布 g 的当前路径追加要素 i 的全部�
 }
 function strokePoly(i){ctx.beginPath();addRings(ctx,i)}
 function drawLand(cand,wx0,wx1,wy0,wy1){
-  ctx.lineWidth=.6;ctx.strokeStyle="rgba(70,68,60,.35)";ctx.lineJoin="round";
+  ctx.lineWidth=.6;ctx.strokeStyle=LAND_STROKE;ctx.lineJoin="round";
   // 按主题色分桶, 每桶合并为一条路径只做一次填充+描边(大幅减少状态切换)
   const BK=[[],[],[],[],[],[],[],[]];
   const put=i=>{
@@ -431,7 +466,7 @@ function drawLand(cand,wx0,wx1,wy0,wy1){
 // 之后所有缩小态的拖动/缩放都直接贴这张图, 零矢量重绘、零重复构建, 彻底消除卡顿
 let snap=null,snapJob=null;
 function paintLandChunk(g,from,to){
-  g.lineWidth=.6;g.strokeStyle="rgba(70,68,60,.35)";g.lineJoin="round";
+  g.lineWidth=.6;g.strokeStyle=LAND_STROKE;g.lineJoin="round";
   const BK=[[],[],[],[],[],[],[],[]];
   for(let i=from;i<to;i++){if(i!==ATAI)BK[CIDv[i]%8].push(i)}
   for(let b=0;b<8;b++){
@@ -473,7 +508,7 @@ function startSnapBuild(){
   const c=document.createElement("canvas");
   c.width=W;c.height=H;
   const sc=c.getContext("2d");
-  sc.fillStyle="#a6cbe2";sc.fillRect(0,0,W,H);
+  sc.fillStyle=SEAC;sc.fillRect(0,0,W,H);
   snapJob={c,sc,land:0,lake:0,river:0,phase:0};
   requestAnimationFrame(pumpSnap);
 }
@@ -510,7 +545,7 @@ function draw(){
   pend=false;
   const vw=cv.width/DPR,vh=cv.height/DPR;
   ctx.setTransform(DPR,0,0,DPR,0,0);
-  ctx.fillStyle="#a6cbe2";ctx.fillRect(0,0,vw,vh);
+  ctx.fillStyle=SEAC;ctx.fillRect(0,0,vw,vh);
   const zoomed=(vw/scale)<W*0.15||scale>1.25;  // 放大态走矢量(粗/精 LOD); 缩小态一律贴快照(≤1.25 倍轻微上采样)
   if(!zoomed){
     lastFS.scale=0;   // 回到缩小态: 作废旧精版缓存, 防止再放大时贴到过期画面
@@ -585,7 +620,7 @@ function draw(){
 // ---------- 水体绘制（湖泊面 evenodd 填充 + 河流分级描边, 均为海色） ----------
 // 水体恒用精版: 粗版缺 943 个小湖, 粗/精切换会让湖一闪一闪(陆地↔海洋); 精版水体仅 7.5 万点, 成本可忽略
 // 湖泊逐个 evenodd 填充(与快照一致): 批量合并路径时重叠湖会 XOR 成陆地色
-const SEAC="#a6cbe2", RIVW=[1.1,1.7,2.5];
+const RIVW=[1.1,1.7,2.5];   // SEAC 已由 applyTheme 从 --sea 变量读取
 function drawWater(z,wx0,wx1,wy0,wy1){
   if(!nl&&!nriv)return;
   ctx.fillStyle=SEAC;ctx.strokeStyle=SEAC;ctx.lineCap="round";ctx.lineJoin="round";
@@ -631,19 +666,19 @@ function drawScale(vw,vh){
   for(const s of SCALE_STEPS){ if(s/kmPerPx<=140){km=s;break} }
   const px=km/kmPerPx;
   const x2=vw-30, x1=x2-px, y1=vh-22;
-  ctx.strokeStyle="#33302a"; ctx.lineWidth=1.2;
+  ctx.strokeStyle=SCALE_INK; ctx.lineWidth=1.2;
   ctx.beginPath();
   ctx.moveTo(x1,y1-5);ctx.lineTo(x1,y1);ctx.lineTo(x2,y1);ctx.lineTo(x2,y1-5);
   ctx.stroke();
-  ctx.font="12px 'Songti SC','STSong','SimSun',serif";
+  ctx.font="12px "+FONT;
   ctx.textAlign="center";ctx.textBaseline="bottom";
   // 标注参照纬度：比例尺读数随视口中心纬度变化（墨卡托形变），标明刻度所在纬度使读数有明确定义
   const la=Math.abs(lat);
   const latStr=la<0.5?"0°":Math.round(la)+"°"+(lat>=0?"N":"S");
   const label=km.toLocaleString()+" km · "+latStr;
-  ctx.lineWidth=3;ctx.strokeStyle="rgba(250,248,242,.85)";
+  ctx.lineWidth=3;ctx.strokeStyle=SCALE_HALO;
   ctx.strokeText(label,(x1+x2)/2,y1-2);
-  ctx.fillStyle="#33302a";ctx.fillText(label,(x1+x2)/2,y1-2);
+  ctx.fillStyle=SCALE_INK;ctx.fillText(label,(x1+x2)/2,y1-2);
 }
 // ---------- 事件 ----------
 let drag=false,sx0=0,sy0=0;
@@ -745,11 +780,11 @@ cv.addEventListener("touchstart",e=>{if(e.touches.length>=1)interact()},{passive
 // 任何运行时错误直接显示到 HUD, 方便远程定位问题
 window.addEventListener("error",e=>{
   hud.textContent="运行错误: "+(e.message||e.type)+" @"+(e.lineno||"?")+"行";
-  hud.style.background="rgba(255,220,200,.95)";
+  hud.style.background="var(--hud-error-bg)";
 });
 window.addEventListener("unhandledrejection",e=>{
   hud.textContent="异步错误: "+((e.reason&&e.reason.message)||e.reason||"unknown");
-  hud.style.background="rgba(255,220,200,.95)";
+  hud.style.background="var(--hud-error-bg)";
 });
 (async function(){
   const T0=performance.now();
