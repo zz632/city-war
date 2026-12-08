@@ -201,6 +201,16 @@ function initHome() {
         };
         toast(errorMsgs[oauthError] || '第三方登录失败，请重试', 'error');
     }
+    // OAuth 绑定结果（绑定流程没有 token cookie，仅靠 linked / link_error 参数区分）
+    const linkedProvider = urlParams.get('linked');
+    const linkError = urlParams.get('link_error');
+    if (linkedProvider) {
+        toast('已绑定 ' + linkedProvider + ' 账号', 'success');
+        window.history.replaceState({}, '', '/');
+    } else if (linkError) {
+        toast(linkError === 'already_bound' ? '该第三方账号已绑定到其他账号' : '账号绑定失败，请重试', 'error');
+        window.history.replaceState({}, '', '/');
+    }
     // OAuth 回调成功：从 cookie 读取 auth_token
     const cookieToken = document.cookie.split('; ').find(r => r.startsWith('auth_token='))?.split('=')[1];
     if (window.name === 'cw_oauth') {
@@ -209,6 +219,10 @@ function initHome() {
             authToken = cookieToken;
             localStorage.setItem('auth_token', authToken);
             document.cookie = 'auth_token=; path=/; max-age=0'; // 清除 cookie
+        }
+        if (linkedProvider || linkError) {
+            // 绑定流程：回传绑定结果（与 token 回传并存，绑定成功/失败均无 token cookie）
+            try { window.opener.postMessage({ type: 'cw_oauth_link', provider: linkedProvider || '', ok: !!linkedProvider }, 'https://zz632-city-war.hf.space'); } catch (e) {}
         }
         try { window.opener.postMessage({ type: 'cw_oauth_token', token: cookieToken || '' }, 'https://zz632-city-war.hf.space'); } catch (e) {}
         setTimeout(() => window.close(), 800);
@@ -434,12 +448,21 @@ function oauthLogin(provider) {
 // iframe 伪装页场景：接收 OAuth 弹窗回传的登录 token
 window.addEventListener('message', (ev) => {
     if (ev.origin !== 'https://zz632-city-war.hf.space') return;
+    if (ev.data && ev.data.type === 'cw_oauth_link') {
+        // 绑定结果：派发自定义事件供设置页刷新绑定列表
+        window._cwLinkResultAt = Date.now();
+        window.dispatchEvent(new CustomEvent('cw_oauth_link', {
+            detail: { provider: ev.data.provider || '', ok: !!ev.data.ok }
+        }));
+        return;
+    }
     if (ev.data && ev.data.type === 'cw_oauth_token') {
         if (ev.data.token) {
             authToken = ev.data.token;
             localStorage.setItem('auth_token', authToken);
             location.reload();
-        } else {
+        } else if (!(window._cwLinkResultAt && Date.now() - window._cwLinkResultAt < 3000)) {
+            // 绑定流程会同时回传空 token 消息，紧跟在绑定结果后时不提示失败
             toast('第三方登录未完成，请重试', 'error');
         }
     }

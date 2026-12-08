@@ -278,8 +278,36 @@ OAUTH_PROVIDERS = {
         'scope': 'user_info',
     },
 }
-# OAuth state 存储: state -> {provider, redirect}
+# OAuth state 存储: state -> {provider, redirect, link_token?}
 oauth_states = {}
+
+
+def _oauth_bound_providers(user_data):
+    """返回用户已绑定的第三方 provider 列表（兼容旧 oauth_id 单绑定字段）"""
+    providers = []
+    old = user_data.get('oauth_id', '')
+    if old and '_' in old:
+        providers.append(old.split('_', 1)[0])
+    for p in (user_data.get('oauth_links') or {}).keys():
+        if p not in providers:
+            providers.append(p)
+    return providers
+
+
+def _find_user_by_oauth(oauth_key):
+    """按 oauth_key（如 github_12345）查找已绑定用户名，兼容旧 oauth_id 与 oauth_links"""
+    for uname, udata in users.items():
+        if udata.get('oauth_id') == oauth_key:
+            return uname
+        if oauth_key in (udata.get('oauth_links') or {}).values():
+            return uname
+    return None
+
+
+def _append_query(url, key, value):
+    """向重定向地址追加 query 参数（redirect_to 可能已带 query）"""
+    sep = '&' if '?' in url else '?'
+    return f'{url}{sep}{key}={value}'
 
 
 def _check_rate_limit(ip):
@@ -483,6 +511,10 @@ def oauth_redirect(provider):
     state = uuid.uuid4().hex
     redirect_url = request.args.get('redirect', '/')
     oauth_states[state] = {'provider': provider, 'redirect': redirect_url}
+    # 绑定模式：浏览器跳转无法带 Authorization 头，link_token 由前端拼进 URL
+    link_token = request.args.get('link_token', '')
+    if link_token and link_token in sessions:
+        oauth_states[state]['link_token'] = link_token
 
     params = {
         'client_id': cfg['client_id'],
@@ -572,21 +604,45 @@ def oauth_callback():
     if not oauth_id:
         return redirect('/?oauth_error=no_id')
 
-    return _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_to)
+    return _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_to,
+                                    state_data.get('link_token'))
 
 
-def _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_to):
-    """OAuth 登录或注册的通用逻辑"""
+def _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_to, link_token=None):
+    """OAuth 登录或注册的通用逻辑（带 link_token 时为绑定模式）"""
     oauth_key = f'{provider}_{oauth_id}'
-    for uname, udata in users.items():
-        if udata.get('oauth_id') == oauth_key:
-            # 已绑定，直接登录
-            token = uuid.uuid4().hex
-            sessions[token] = uname
-            game_persistence.save_session(token, uname)
-            resp = make_response(redirect(redirect_to))
-            resp.set_cookie('auth_token', token, httponly=False, max_age=86400 * 30)
-            return resp
+
+    # ===== 绑定模式：把第三方账号关联到当前登录账号，不创建新账号、不写会话 =====
+    if link_token and link_token in sessions:
+        username = sessions[link_token]
+        if username not in users:
+            return redirect(_append_query(redirect_to, 'link_error', 'not_logged_in'))
+        bound_to = _find_user_by_oauth(oauth_key)
+        if bound_to == username:
+            # 已绑定到当前账号，视为成功
+            return redirect(_append_query(redirect_to, 'linked', provider))
+        if bound_to:
+            # 已绑定到其他账号，不做任何改动
+            return redirect(_append_query(redirect_to, 'link_error', 'already_bound'))
+        u = users[username]
+        u.setdefault('oauth_links', {})[provider] = oauth_key
+        # 老用户（无密码、仅有旧 oauth_id 单绑定字段）补写 oauth_id，保证旧登录方式不失效
+        if not u.get('oauth_id') and not u.get('password_hash'):
+            u['oauth_id'] = oauth_key
+        _mongo_upsert_user(username, u)
+        _save_users()
+        return redirect(_append_query(redirect_to, 'linked', provider))
+
+    # ===== 登录模式 =====
+    uname = _find_user_by_oauth(oauth_key)
+    if uname:
+        # 已绑定，直接登录
+        token = uuid.uuid4().hex
+        sessions[token] = uname
+        game_persistence.save_session(token, uname)
+        resp = make_response(redirect(redirect_to))
+        resp.set_cookie('auth_token', token, httponly=False, max_age=86400 * 30)
+        return resp
 
     # 未绑定，创建新账号
     username = f'{provider}_{oauth_id}'
@@ -596,6 +652,7 @@ def _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_t
             'display_name': display_name,
             'auth_method': provider,
             'oauth_id': oauth_key,
+            'oauth_links': {provider: oauth_key},
             'oauth_provider': provider,
             'email': email,
             'is_guest': False,
@@ -632,6 +689,54 @@ def api_oauth_providers():
         if cfg['client_id']:
             providers.append({'name': name, 'label': name.capitalize()})
     return jsonify({'providers': providers})
+
+
+@app.route('/api/auth/links', methods=['GET'])
+def api_auth_links():
+    """获取当前账号已绑定的第三方账号列表"""
+    username = _check_login()
+    if not username or username not in users:
+        return jsonify({'success': False, 'message': '未登录'}), 401
+    u = users[username]
+    return jsonify({
+        'success': True,
+        'username': username,
+        'links': _oauth_bound_providers(u),
+        'has_password': bool(u.get('password_hash')),
+    })
+
+
+@app.route('/api/auth/unlink', methods=['POST'])
+def api_auth_unlink():
+    """解除第三方账号绑定（解绑后必须仍保留至少一种登录方式）"""
+    username = _check_login()
+    if not username or username not in users:
+        return jsonify({'success': False, 'message': '未登录'}), 401
+    data = request.get_json() or {}
+    provider = data.get('provider', '')
+    u = users[username]
+    links = u.get('oauth_links') or {}
+    old = u.get('oauth_id', '')
+    old_provider = old.split('_', 1)[0] if old and '_' in old else ''
+    if provider not in links and old_provider != provider:
+        return jsonify({'success': False, 'message': '该第三方账号未绑定'}), 400
+
+    # 守卫：解绑后必须仍持有密码或至少 1 个其他绑定（含旧 oauth_id 对应的）
+    remaining = [p for p in _oauth_bound_providers(u) if p != provider]
+    if not u.get('password_hash') and not remaining:
+        return jsonify({'success': False,
+                        'message': '解绑后将无法登录：请先设置密码或绑定其他第三方账号'}), 400
+
+    if provider in links:
+        del links[provider]
+        u['oauth_links'] = links
+    if old_provider == provider:
+        u.pop('oauth_id', None)
+        if u.get('oauth_provider') == provider:
+            u.pop('oauth_provider', None)
+    _mongo_upsert_user(username, u)
+    _save_users()
+    return jsonify({'success': True, 'links': _oauth_bound_providers(u)})
 
 
 # ===== 账号设置 =====

@@ -18,3 +18,5 @@ static/map/map_world.bin
 
 nohup.out
 .screenshots/.tmp/
+citywar-entry/
+hf_deploy.py

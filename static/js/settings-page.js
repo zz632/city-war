@@ -100,9 +100,12 @@
                     '</div>' +
                 '</div>' +
             '</div>' +
+            '<div class="sp-settings-group-label" style="margin-top:20px">第三方账号绑定</div>' +
+            '<div id="oauthLinks"></div>' +
             '<button class="btn btn-primary sp-save-btn" onclick="settingsPageSaveProfile()">保存</button>';
 
         loadProfile();
+        loadOAuthLinks();
     }
 
     function loadProfile() {
@@ -130,6 +133,86 @@
             })
             .catch(function () {});
     }
+
+    // ===== 第三方账号绑定 =====
+    var OAUTH_PROVIDERS = [
+        { id: 'github',  label: 'GitHub',  color: 'var(--text)' },
+        { id: 'google',  label: 'Google',  color: '#EA4335' },
+        { id: 'discord', label: 'Discord', color: '#5865F2' },
+        { id: 'twitch',  label: 'Twitch',  color: '#9146FF' },
+        { id: 'gitee',   label: 'Gitee',   color: '#C71D23' }
+    ];
+
+    function oauthLabel(provider) {
+        for (var i = 0; i < OAUTH_PROVIDERS.length; i++) {
+            if (OAUTH_PROVIDERS[i].id === provider) return OAUTH_PROVIDERS[i].label;
+        }
+        return provider;
+    }
+
+    function renderOAuthLinks(links) {
+        var wrap = document.getElementById('oauthLinks');
+        if (!wrap) return;
+        wrap.innerHTML = OAUTH_PROVIDERS.map(function (p) {
+            var bound = links.indexOf(p.id) !== -1;
+            return '<div class="sp-oauth-row">' +
+                '<span class="sp-oauth-dot" style="background:' + p.color + '"></span>' +
+                '<span class="sp-oauth-name">' + p.label + '</span>' +
+                '<span class="sp-oauth-status">' + (bound ? '已绑定' : '未绑定') + '</span>' +
+                '<button class="sp-oauth-btn" onclick="settingsPageOAuth(\'' + p.id + '\',' + (bound ? 'true' : 'false') + ')">' + (bound ? '解除' : '绑定') + '</button>' +
+            '</div>';
+        }).join('');
+    }
+
+    function loadOAuthLinks() {
+        if (isLocalMode) return;
+        fetch('/api/auth/links', { headers: { 'Authorization': 'Bearer ' + getAuthToken() } })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (data.success) renderOAuthLinks(data.links || []);
+            })
+            .catch(function () {});
+    }
+
+    window.settingsPageOAuth = function (provider, bound) {
+        if (bound) {
+            showConfirm('确定解除 ' + oauthLabel(provider) + ' 绑定？解绑后将无法用该方式登录此账号').then(function (ok) {
+                if (!ok) return;
+                fetch('/api/auth/unlink', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + getAuthToken() },
+                    body: JSON.stringify({ provider: provider })
+                })
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                        if (data.success) {
+                            toast('已解除 ' + oauthLabel(provider) + ' 绑定', 'success');
+                            loadOAuthLinks();
+                        } else {
+                            toast(data.message || '解除失败', 'error');
+                        }
+                    })
+                    .catch(function () { toast('网络错误', 'error'); });
+            });
+            return;
+        }
+        // 浏览器跳转无法带 Authorization 头，当前 token 作为 link_token 拼进 URL
+        var url = '/api/auth/oauth/' + provider + '?redirect=/&link_token=' + encodeURIComponent(getAuthToken());
+        if (window.self !== window.top) {
+            // iframe 伪装页内：授权页禁止嵌套，走独立弹窗，结果经 postMessage 回传
+            window.open(url, 'cw_oauth', 'width=520,height=680');
+        } else {
+            window.location.href = url;
+        }
+    };
+
+    // 绑定弹窗回传（由 main.js 派发自定义事件）：提示并刷新绑定列表
+    window.addEventListener('cw_oauth_link', function (e) {
+        var d = e.detail || {};
+        if (d.ok) toast('已绑定 ' + oauthLabel(d.provider) + ' 账号', 'success');
+        else toast('账号绑定失败，请重试', 'error');
+        loadOAuthLinks();
+    });
 
     window.settingsPageSaveProfile = function () {
         var authToken = localStorage.getItem('auth_token') || '';
