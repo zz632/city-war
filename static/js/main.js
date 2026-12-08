@@ -203,15 +203,20 @@ function initHome() {
     }
     // OAuth 回调成功：从 cookie 读取 auth_token
     const cookieToken = document.cookie.split('; ').find(r => r.startsWith('auth_token='))?.split('=')[1];
-    if (cookieToken) {
+    if (window.name === 'cw_oauth') {
+        // OAuth 弹窗场景（iframe 伪装页打开）：无论成败都回传结果并自动关窗，避免停留在 HF 首页
+        if (cookieToken) {
+            authToken = cookieToken;
+            localStorage.setItem('auth_token', authToken);
+            document.cookie = 'auth_token=; path=/; max-age=0'; // 清除 cookie
+        }
+        try { window.opener.postMessage({ type: 'cw_oauth_token', token: cookieToken || '' }, 'https://zz632-city-war.hf.space'); } catch (e) {}
+        setTimeout(() => window.close(), 800);
+    } else if (cookieToken) {
+        // 直接访问（非弹窗）：存 token 后校验登录态
         authToken = cookieToken;
         localStorage.setItem('auth_token', authToken);
         document.cookie = 'auth_token=; path=/; max-age=0'; // 清除 cookie
-        // 弹窗登录场景（iframe 伪装页打开的 OAuth）：把 token 回传给原页面后自动关窗
-        if (window.opener) {
-            try { window.opener.postMessage({ type: 'cw_oauth_token', token: authToken }, 'https://zz632-city-war.hf.space'); } catch (e) {}
-            setTimeout(() => window.close(), 800);
-        }
         // 验证 token
         checkExistingLogin();
     }
@@ -429,10 +434,14 @@ function oauthLogin(provider) {
 // iframe 伪装页场景：接收 OAuth 弹窗回传的登录 token
 window.addEventListener('message', (ev) => {
     if (ev.origin !== 'https://zz632-city-war.hf.space') return;
-    if (ev.data && ev.data.type === 'cw_oauth_token' && ev.data.token) {
-        authToken = ev.data.token;
-        localStorage.setItem('auth_token', authToken);
-        location.reload();
+    if (ev.data && ev.data.type === 'cw_oauth_token') {
+        if (ev.data.token) {
+            authToken = ev.data.token;
+            localStorage.setItem('auth_token', authToken);
+            location.reload();
+        } else {
+            toast('第三方登录未完成，请重试', 'error');
+        }
     }
 });
 
