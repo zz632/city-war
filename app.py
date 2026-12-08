@@ -585,7 +585,7 @@ def _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_t
             sessions[token] = uname
             game_persistence.save_session(token, uname)
             resp = make_response(redirect(redirect_to))
-            resp.set_cookie('auth_token', token, httponly=True, max_age=86400 * 30)
+            resp.set_cookie('auth_token', token, httponly=False, max_age=86400 * 30)
             return resp
 
     # 未绑定，创建新账号
@@ -608,7 +608,7 @@ def _oauth_login_or_register(provider, oauth_id, display_name, email, redirect_t
     sessions[token] = username
     game_persistence.save_session(token, username)
     resp = make_response(redirect(redirect_to))
-    resp.set_cookie('auth_token', token, httponly=True, max_age=86400 * 30)
+    resp.set_cookie('auth_token', token, httponly=False, max_age=86400 * 30)
     return resp
 
 
