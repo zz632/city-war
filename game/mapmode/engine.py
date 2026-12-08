@@ -7,6 +7,7 @@
 战斗公式已定稿：防御减伤型（堡垒减伤 + 研究院增攻），按比例慢速损耗。
 参数集中在下方常量区，调整无需动逻辑。
 """
+import random
 import threading
 import time
 
@@ -34,14 +35,25 @@ ECON_UNION_INCOME_BONUS = 0.15   # 经济同盟：每盟友 +15% 收入（真实
 ECON_UNION_CAP = 0.6             # 经济同盟：加成封顶 +60%（防多国抱团滚雪球）
 
 # 建筑（名称/各等级花费/建造秒数(已减半)/效果）
+# 分类（前端 BLD 同步）：经济贸易 factory/club/casino/bazaar · 军事国防 fort/tower/camp/barracks/arsenal
+#              民生科教 farm/lab/univ/hospital · 基础设施 port/road
 BUILDINGS = {
-    'fort':    {'name': '堡垒',   'cost': [3000, 16000, 20000],        'time': [60, 90, 120],   'max': 3},
-    'tower':   {'name': '瞭望塔', 'cost': [3000, 7000, 15000],         'time': [30, 60, 90],    'max': 3},
-    'farm':    {'name': '农场',   'cost': [2000, 3000, 5000, 7500, 10000], 'time': [30, 60, 60, 90, 120], 'max': 5},
-    'factory': {'name': '工厂',   'cost': [3000, 7500, 20000],         'time': [60, 90, 120],   'max': 3},
-    'port':    {'name': '港口',   'cost': [5000],                      'time': [0],             'max': 1},
-    'camp':    {'name': '营地',   'cost': [7500],                      'time': [0],             'max': 1},
-    'lab':     {'name': '研究院', 'cost': [20000, 30000, 50000],       'time': [90, 120, 150],  'max': 3},
+    'fort':     {'name': '堡垒',   'cost': [3000, 16000, 20000],        'time': [60, 90, 120],   'max': 3},
+    'tower':    {'name': '瞭望塔', 'cost': [3000, 7000, 15000],         'time': [30, 60, 90],    'max': 3},
+    'farm':     {'name': '农场',   'cost': [2000, 3000, 5000, 7500, 10000], 'time': [30, 60, 60, 90, 120], 'max': 5},
+    'factory':  {'name': '工厂',   'cost': [3000, 7500, 20000],         'time': [60, 90, 120],   'max': 3},
+    'port':     {'name': '港口',   'cost': [5000],                      'time': [0],             'max': 1},
+    'camp':     {'name': '营地',   'cost': [7500],                      'time': [0],             'max': 1},
+    'lab':      {'name': '研究院', 'cost': [20000, 30000, 50000],       'time': [90, 120, 150],  'max': 3},
+    # ---- P3 新增 8 建筑（量级对齐现有建筑：人均加成口径同工厂，费用/工期同档） ----
+    'club':     {'name': '夜总会', 'cost': [4000, 9000, 18000],         'time': [60, 90, 120],   'max': 3},
+    'casino':   {'name': '赌场',   'cost': [8000, 16000, 30000],        'time': [90, 120, 150],  'max': 3},
+    'bazaar':   {'name': '黑市',   'cost': [5000, 11000, 22000],        'time': [60, 90, 120],   'max': 3},
+    'barracks': {'name': '兵营',   'cost': [6000, 12000, 22000],        'time': [90, 120, 150],  'max': 3},
+    'arsenal':  {'name': '兵工厂', 'cost': [9000, 16000, 28000],        'time': [90, 120, 150],  'max': 3},
+    'road':     {'name': '高速公路', 'cost': [4000, 9000],              'time': [60, 90],        'max': 2},
+    'univ':     {'name': '大学',   'cost': [18000, 32000],              'time': [120, 160],      'max': 2},
+    'hospital': {'name': '医院',   'cost': [4000, 8000, 14000],         'time': [60, 90, 120],   'max': 3},
 }
 FARM_POP_PER_MIN = [2000, 2500, 3500, 4000, 5000]            # 农场每分钟加人口
 FACTORY_INCOME_BONUS = [0.1, 0.2, 0.4]                       # 工厂人均收入加成（元/人/分钟，加法）：人均 0.2/0.3/0.5 = ×2/×3/×5（平衡修复：原 ×10 过强）
@@ -49,6 +61,28 @@ FORT_DEF_BONUS = [0.5, 1.0, 2.0]                             # 堡垒防御加�
 LAB_COLONIZE_PRICE = [1.0, 0.8, 0.4]                         # 殖民价 元/km²（按研究院最高等级）
 LAB_COMBAT_BONUS = [0.0, 0.25, 0.25, 0.5]                    # 研究院战斗力加成（P2 已定稿：有效兵力增攻）
 LAB_INCOME_MULT = [1.0, 1.25, 1.25, 1.5]                     # 研究院收入加成
+
+# ---- P3 新建筑效果常量（全部集中在 _region_income_per_sec / tick / 征兵 / 行军 / 战斗结算处接入，不旁路） ----
+CLUB_INCOME_BONUS = [0.15, 0.3, 0.55]        # 夜总会人均收入加成（加法口径同工厂）：×2.5/×4/×6.5
+CLUB_POP_SLOW = [0.15, 0.25, 0.35]           # 夜总会拖累该地人口增速（夜生活降低劳动参与率/生育率）
+CASINO_INCOME_BONUS = [0.2, 0.4, 0.7]        # 赌场人均期望收入加成（全场最高）：×3/×5/×8
+CASINO_SWING = (-0.7, 0.9)                   # 赌场每秒收入随机波动乘数区间（期望 +0.1＞0，盈亏逐秒波动）
+CASINO_POP_SLOW = [0.2, 0.3, 0.4]            # 赌场拖累该地人口增速
+BAZAAR_INCOME_BONUS = [0.12, 0.25, 0.45]     # 黑市人均收入加成：×2.2/×3.5/×5.5
+BAZAAR_MILITIA_MULT = 0.5                    # 黑市：该地民兵生成比例 ×0.5（灰色经济，治安恶化）
+BARRACKS_MILITIA_MULT = [1.4, 1.6, 1.8]      # 兵营：该地民兵比例 5%→7%/8%/9%（常备军训练民兵）
+BARRACKS_RECRUIT_DISC = [0.15, 0.25, 0.35]   # 兵营：征兵成本折扣（1元/兵 → 0.85/0.75/0.65 元）
+BARRACKS_POP_SLOW = [0.1, 0.15, 0.2]         # 兵营拖累该地人口增速（驻军占用劳动力）
+ARSENAL_ATK_BONUS = [0.15, 0.3, 0.5]         # 兵工厂：该地驻军/由此出兵的攻击加成（接入战斗有效兵力）
+ARSENAL_INCOME_MALUS = [0.05, 0.1, 0.15]     # 兵工厂：该地收入下降（军工挤占民用产能）
+UNIV_INCOME_MALUS = [0.04, 0.08]             # 大学：该地收入下降（教育非生产性投入）
+UNIV_SOLO_TECH_BONUS = [0.06, 0.12]          # 大学兜底：全域无研究院时提供的小幅全局科技（战斗）加成
+HOSPITAL_POP_PER_MIN = [600, 1000, 1600]     # 医院：独立人口增长（医疗降低死亡率，不依赖农场）
+HOSPITAL_MIL_SPEED = [1.5, 2.0, 3.0]         # 医院：民兵恢复速度倍率（战后耗尽的民兵更快回归）
+HOSPITAL_INCOME_MALUS = [0.03, 0.06, 0.1]    # 医院：该地收入下降（公共医疗支出）
+ROAD_MARCH_BONUS = [0.25, 0.5]               # 高速公路：从该地出发的军队行军速度 +25%/+50%
+MILITIA_RECOVER_SECS = 120                   # 民兵参战后耗尽 → 120 秒线性恢复至满（医院按倍率加速）
+MILITIA_AVAIL_FLOOR = 0.25                   # 恢复期民兵保底比例（防止耗尽期被零兵力瞬间攻陷）
 
 # 战斗公式（P1/P2/P3 已定稿）：防御减伤型——守方堡垒减少每秒损失，
 # 研究院提升输出；慢速损耗，均势约 60 秒分胜负
@@ -318,9 +352,14 @@ class MapGame:
         return max(0, int(PEACE_SECONDS - self.sec)) if self.phase == 'playing' else 0
 
     def _lab_level(self, pid):
+        """玩家最高研究院等级（P3：研究院所在地的大学放大该地研究院，等级计算 +1/+2，封顶 3；
+        无研究院的地块上的大学不参与放大——小幅度全局加成见 _combat_bonus）"""
         lvl = 0
         for i in self._player_regions(pid):
-            lvl = max(lvl, self.regions[i]['b'].get('lab', 0))
+            b = self.regions[i]['b']
+            lab = b.get('lab', 0)
+            if lab > 0:
+                lvl = max(lvl, min(3, lab + b.get('univ', 0)))
         return lvl
 
     def _colonize_price(self, pid, area):
@@ -342,16 +381,70 @@ class MapGame:
         return 1.0 + min(bonus, ECON_UNION_CAP)
 
     def _player_income_rate(self, pid):
-        """pid 当前每秒基础收入（含工厂/研究院/经济同盟，不含制裁削减），供制裁效果计算"""
+        """pid 当前每秒基础收入（含工厂/商业娱乐/研究院/经济同盟，不含制裁削减），供制裁效果计算"""
         sp = str(pid)
         total = 0.0
         for r in self.regions.values():
             if str(r['owner']) != sp or r['pop'] <= 0:
                 continue
-            fac = FACTORY_INCOME_BONUS[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.0
-            total += r['pop'] / INCOME_DIVISOR * ((0.1 + fac) / 0.1) \
-                * self._income_mult(pid) * self._econ_mult(pid)
+            total += self._region_income_per_sec(r, pid)   # 赌场取期望值（不模拟每秒波动）
         return total
+
+    def _region_income_per_sec(self, r, pid):
+        """单地块每秒收入（P3 统一计算链：工厂与商业娱乐同口径加法 → 负面建筑折减 → 研究院/同盟倍率）。
+        赌场每秒随机波动只在 tick 结算处叠加，此处一律取期望值"""
+        b = r.get('b', {})
+        fac = FACTORY_INCOME_BONUS[b.get('factory', 0) - 1] if b.get('factory') else 0.0
+        # 商业娱乐建筑（夜总会/赌场/黑市）人均收入加成，与工厂同口径加法叠加
+        eco = 0.0
+        if b.get('club'):
+            eco += CLUB_INCOME_BONUS[b['club'] - 1]
+        if b.get('casino'):
+            eco += CASINO_INCOME_BONUS[b['casino'] - 1]
+        if b.get('bazaar'):
+            eco += BAZAAR_INCOME_BONUS[b['bazaar'] - 1]
+        # 负面建筑（兵工厂/大学/医院）：挤占民用经济，该地收入按比例下降
+        malus = 0.0
+        if b.get('arsenal'):
+            malus += ARSENAL_INCOME_MALUS[b['arsenal'] - 1]
+        if b.get('univ'):
+            malus += UNIV_INCOME_MALUS[b['univ'] - 1]
+        if b.get('hospital'):
+            malus += HOSPITAL_INCOME_MALUS[b['hospital'] - 1]
+        return r['pop'] / INCOME_DIVISOR * ((0.1 + fac + eco) / 0.1) \
+            * (1.0 - malus) * self._income_mult(pid) * self._econ_mult(pid)
+
+    def _pop_growth_mult(self, r):
+        """该地人口增速修正（0~1）：夜总会/赌场/兵营拖累（夜生活、驻军占用劳动力），
+        只作用于本地人口增长（农场），不影响医院带来的独立人口增长"""
+        b = r.get('b', {})
+        slow = 0.0
+        if b.get('club'):
+            slow += CLUB_POP_SLOW[b['club'] - 1]
+        if b.get('casino'):
+            slow += CASINO_POP_SLOW[b['casino'] - 1]
+        if b.get('barracks'):
+            slow += BARRACKS_POP_SLOW[b['barracks'] - 1]
+        return max(0.0, 1.0 - slow)
+
+    def _region_militia_mult(self, r):
+        """该地民兵生成比例倍率（P3）：兵营扩编 ×1.4~1.8、黑市治安恶化 ×0.5，连乘叠加"""
+        b = r.get('b', {})
+        mult = 1.0
+        if b.get('barracks'):
+            mult *= BARRACKS_MILITIA_MULT[b['barracks'] - 1]
+        if b.get('bazaar'):
+            mult *= BAZAAR_MILITIA_MULT
+        return mult
+
+    def _militia_avail(self, r):
+        """该地民兵可用比例（0~1）：民兵参战后耗尽，按 MILITIA_RECOVER_SECS 线性恢复，
+        恢复期保底 MILITIA_AVAIL_FLOOR（守方始终有最低限度民兵，避免被零兵力瞬间攻陷）；
+        旧快照无 mil_cool 字段按满员处理（快照兼容）"""
+        cool = r.get('mil_cool', 0)
+        if cool <= 0:
+            return 1.0
+        return max(MILITIA_AVAIL_FLOOR, 1.0 - cool / MILITIA_RECOVER_SECS)
 
     def _total_troops(self, pid):
         """总兵力 = 名下各地块驻军 + 在途/驻扎军队"""
@@ -366,8 +459,16 @@ class MapGame:
         return min(caps) if caps else None
 
     def _combat_bonus(self, pid):
-        """研究院战斗力加成；技术共享条约下取双方最高研究院等级（科技援助）"""
-        bonus = LAB_COMBAT_BONUS[self._lab_level(pid)]
+        """研究院战斗力加成（大学可放大，见 _lab_level）；技术共享条约下取双方最高研究院加成（科技援助）。
+        兜底（P3）：玩家建了大学但全域无研究院时，大学提供小幅全局科技加成"""
+        lvl = self._lab_level(pid)
+        bonus = LAB_COMBAT_BONUS[lvl]
+        if lvl == 0:
+            u = 0
+            for i in self._player_regions(pid):
+                u = max(u, self.regions[i]['b'].get('univ', 0))
+            if u:
+                bonus += UNIV_SOLO_TECH_BONUS[u - 1]
         sp = str(pid)
         for pr in self.techshares:
             if sp in pr:
@@ -440,9 +541,12 @@ class MapGame:
             cap = max(0, r['pop'] * MAX_RECRUIT_PCT - r['recruited'])
             if count > cap:
                 return False, '超过征兵上限（该地人口的20%%，还可征 %d 人）' % int(cap)
-            if p.money < count:
-                return False, '资金不足（需 %d 元）' % count
-            p.money -= count
+            # 兵营（P3）：常备军训导体系降低征兵成本，1 元/兵 → 按等级折扣（0.85/0.75/0.65 元）
+            disc = BARRACKS_RECRUIT_DISC[r['b'].get('barracks', 0) - 1] if r['b'].get('barracks') else 0.0
+            cost = count * (1.0 - disc)
+            if p.money < cost:
+                return False, '资金不足（需 %d 元）' % int(cost)
+            p.money -= cost
             r['pop'] -= count
             r['recruited'] += count
             r['troops'] += count
@@ -565,9 +669,17 @@ class MapGame:
             r['troops'] -= count
             self.pending_regions.add(from_i)  # 兵力清零时归属显示需随增量更新
             dist = sum(l['km'] for l in legs)
+            # P3 出发地建筑随军加成：
+            #   高速公路 → 行军速度 +25%/+50%（接入 _speed_at，不动战斗公式）
+            #   兵工厂   → 由此出兵的攻击加成（接入战斗有效兵力，快照旧军队无此字段按 0 处理）
+            spd_mult = 1.0
+            if r['b'].get('road'):
+                spd_mult = 1.0 + ROAD_MARCH_BONUS[r['b']['road'] - 1]
+            atk_b = ARSENAL_ATK_BONUS[r['b'].get('arsenal', 0) - 1] if r['b'].get('arsenal') else 0.0
             self.armies.append({
                 'id': self.next_army_id, 'pid': pid, 'troops': count,
                 'path': path, 'legs': legs, 'pos_km': 0.0, 'total_km': dist,
+                'spd_mult': spd_mult, 'atk_b': atk_b,
             })
             self.next_army_id += 1
             return True, ''
@@ -593,15 +705,27 @@ class MapGame:
                 owner = self.players.get(r['owner'])
                 if not owner or not owner.alive:
                     continue
-                # 收入：人口/600 × 工厂加成 × 研究院倍率
-                fac = FACTORY_INCOME_BONUS[r['b'].get('factory', 0) - 1] if r['b'].get('factory') else 0.0
-                owner.money += r['pop'] / INCOME_DIVISOR * ((0.1 + fac) / 0.1) * self._income_mult(r['owner']) \
-                    * self._econ_mult(r['owner']) * (1.0 - self._sanction_pct(r['owner'])) * dt
-                # 农场：每分钟持续加人口
+                # 收入：统一计算链（人口 × 人均[工厂+商业娱乐] × 负面折减 × 研究院倍率 × 经济同盟）
+                income = self._region_income_per_sec(r, r['owner'])
+                # 赌场（P3）：每秒收入随机波动（±，期望为正），只在结算此刻叠加
+                if r['b'].get('casino'):
+                    income *= 1.0 + random.uniform(CASINO_SWING[0], CASINO_SWING[1])
+                owner.money += income * (1.0 - self._sanction_pct(r['owner'])) * dt
+                # 农场：每分钟持续加人口（夜总会/赌场/兵营拖累该地增速，P3）
                 farm = r['b'].get('farm', 0)
+                hosp = r['b'].get('hospital', 0)
                 if farm:
-                    r['pop'] += FARM_POP_PER_MIN[farm - 1] / 60.0 * dt
+                    r['pop'] += FARM_POP_PER_MIN[farm - 1] / 60.0 * self._pop_growth_mult(r) * dt
                     dirty_regions.add(i)
+                # 医院（P3）：独立人口增长（医疗降低死亡率，不依赖农场，不受夜生活拖累）
+                if hosp:
+                    r['pop'] += HOSPITAL_POP_PER_MIN[hosp - 1] / 60.0 * dt
+                    dirty_regions.add(i)
+                # 民兵恢复（P3）：战后耗尽的民兵线性恢复，医院加速；旧快照无 mil_cool 字段按满员
+                cool = r.get('mil_cool', 0)
+                if cool > 0:
+                    spd = HOSPITAL_MIL_SPEED[hosp - 1] if hosp else 1.0
+                    r['mil_cool'] = max(0.0, cool - spd * dt)
                 # 兵耗（营地减半）
                 if r['troops'] > 0:
                     rate = UPKEEP_SOLDIER_CAMP if r['b'].get('camp') else UPKEEP_SOLDIER
@@ -959,14 +1083,15 @@ class MapGame:
 
     # ---------- 行军 / 海战辅助 ----------
     def _speed_at(self, a):
-        """军队当前位置的行军速度（按所在段 land/sea）"""
+        """军队当前位置的行军速度（按所在段 land/sea；P3：出发地高速公路全军加速）"""
         legs = a.get('legs') or []
         cum = 0.0
         for leg in legs:
             cum += leg['km']
             if a['pos_km'] < cum:
-                return SPEED_SEA if leg['mode'] == 'sea' else SPEED_LAND
-        return SPEED_LAND
+                spd = SPEED_SEA if leg['mode'] == 'sea' else SPEED_LAND
+                return spd * a.get('spd_mult', 1.0)   # 旧快照军队无 spd_mult 字段按 1 处理
+        return SPEED_LAND * a.get('spd_mult', 1.0)
 
     def _on_sea(self, a):
         """军队当前是否在海段"""
@@ -1084,7 +1209,8 @@ class MapGame:
 
     def _start_battle(self, i, army):
         """开战：多进攻方结构（各自记账，杜绝第三方部队被吞）。
-        守军为 0 时由民兵参战（等效兵力 = 人口 × MILITIA_PCT，纯民兵战无战利品）"""
+        守军为 0 时由民兵参战（等效兵力 = 人口 × MILITIA_PCT × 该地修正[兵营/黑市] × 恢复进度，
+        纯民兵战无战利品；战后民兵耗尽进入恢复期）"""
         b = self.battles.get(i)
         if b:
             a = b['atk'].get(army['pid'])
@@ -1095,14 +1221,22 @@ class MapGame:
                 b['atk'][army['pid']] = {
                     'troops': army['troops'], 't0': army['troops'],
                     'path': army['path'], 'legs': army['legs'],
+                    'atk_b': army.get('atk_b', 0.0),   # 出兵地兵工厂随军加成（P3）
                 }
             return
         r = self.regions[i]
-        mil = int(r['pop'] * MILITIA_PCT) if r['troops'] <= 0 else 0
+        mil = 0
+        if r['troops'] <= 0:
+            # 民兵（P3）：人口 × 基础比例 × 该地修正（兵营扩编/黑市治安恶化） × 恢复进度（战后耗尽需恢复）
+            ratio = MILITIA_PCT * self._region_militia_mult(r) * self._militia_avail(r)
+            mil = int(r['pop'] * ratio)
+            if mil > 0:
+                r['mil_cool'] = MILITIA_RECOVER_SECS   # 民兵参战后耗尽，重新进入恢复期
         self.battles[i] = {
             'atk': {army['pid']: {
                 'troops': army['troops'], 't0': army['troops'],
                 'path': army['path'], 'legs': army['legs'],
+                'atk_b': army.get('atk_b', 0.0),       # 出兵地兵工厂随军加成（P3）
             }},
             'def_pid': r['garrison'],
             'def_troops': r['troops'] + mil, 'def_t0': r['troops'] + mil,
@@ -1114,20 +1248,23 @@ class MapGame:
     def _resolve_battle_tick(self, i, dt, dirty_players=None):
         """按比例损耗（P1/P3 已定稿：防御减伤型）：
         每秒损失 = max(对方当前有效兵力, 开战前对方兵力) × K ÷ (1 + 己方防御加成)
-        有效兵力 = 兵力 × (1 + 研究院战斗力加成)
+        有效兵力 = 兵力 × (1 + 研究院战斗力加成 + 兵工厂攻击加成[P3])
         开战前兵力×K 作为线性下限：保证均势约 1/K ≈ 67 秒分胜负，避免指数衰减僵局
         多进攻方：守方火力按各攻方兵力占比分摊，攻方火力合并输出"""
         b = self.battles[i]
         dfn = self.players.get(b['def_pid'])
         r = self.regions.get(i, {})
         def_bonus = FORT_DEF_BONUS[r['b'].get('fort', 0) - 1] if r.get('b', {}).get('fort') else 0.0
+        # 兵工厂（P3）：守方驻军享战场所在地的攻击加成；攻方用出兵地随军携带的加成（旧快照军队无字段按 0）
+        ars_lvl = r.get('b', {}).get('arsenal', 0)
+        ars_b = ARSENAL_ATK_BONUS[ars_lvl - 1] if ars_lvl else 0.0
         atk_total = sum(a['troops'] for a in b['atk'].values())
         atk_t0_total = sum(a['t0'] for a in b['atk'].values())
         atk_pow = 0.0
         for pid, a in b['atk'].items():
             p = self.players.get(pid)
-            atk_pow += a['troops'] * (1 + (self._combat_bonus(pid) if p else 0))
-        def_pow = b['def_troops'] * (1 + (self._combat_bonus(b['def_pid']) if dfn else 0))
+            atk_pow += a['troops'] * (1 + (self._combat_bonus(pid) if p else 0) + a.get('atk_b', 0))
+        def_pow = b['def_troops'] * (1 + (self._combat_bonus(b['def_pid']) if dfn else 0) + ars_b)
         b['def_troops'] = max(0.0, b['def_troops'] - max(atk_pow, atk_t0_total) * BATTLE_K / (1 + def_bonus) * dt)
         for a in b['atk'].values():
             if atk_total <= 0:
@@ -2742,7 +2879,8 @@ class MapGame:
             out.append({'id': a['id'], 'pid': a['pid'], 'troops': int(a['troops']),
                         'path': a['path'], 'legs': a.get('legs') or [],
                         'pos_km': int(a['pos_km']), 'total_km': int(a['total_km']),
-                        'sea': self._on_sea(a)})
+                        'sea': self._on_sea(a),
+                        'spd_mult': a.get('spd_mult', 1.0)})   # 高速公路全军加速（P3，前端速度显示用）
         return out
 
     def _battles_view(self, pid=None):

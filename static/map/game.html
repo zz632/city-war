@@ -84,6 +84,14 @@ background:var(--primary);color:#fff;border:none;border-radius:var(--radius-sm);
 #panel .tag{display:inline-block;background:var(--fill-quaternary);border-radius:var(--radius-sm);padding:0 6px;margin-right:4px;font-size:12px}
 #panel .close{position:absolute;right:8px;top:6px;border:none;background:none;font-size:16px;color:var(--text-secondary);cursor:pointer;padding:2px 6px;border-radius:var(--radius-sm);transition:background var(--transition-fast)}
 #panel .close:hover{background:var(--surface-hover);color:var(--text)}
+/* 设施「建造/管理」双 Tab（iOS Segmented Control，范式同外交弹窗 #dipSheet，分组复用 .dipGroup/.dipRow/.sec） */
+#panelSeg{display:flex;gap:2px;background:var(--fill-quaternary);border-radius:9px;padding:2px;margin:8px 0 2px}
+#panel .bRow{cursor:pointer;transition:background var(--transition-fast)}
+#panel .bRow:not(.conf):hover{background:var(--surface-hover)}
+#panel .bi{font-size:17px;line-height:1}
+#panel .cost{margin-left:auto;font-size:12px;color:var(--text-secondary);white-space:nowrap}
+#panel .cfm{width:100%;display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--primary-bg);border-radius:var(--radius-sm);padding:6px 8px;font-size:12px}
+#panel .cfm.danger{background:var(--red-bg)}
 /* 手机：面板变底部卡片 */
 @media (max-width:720px), (pointer:coarse){
   #panel{left:10px;right:10px;top:auto;bottom:10px;width:auto;max-height:46vh}
@@ -1355,14 +1363,41 @@ function showBanner(msg,auto){
 function hideBanner(){document.getElementById("banner").style.display="none"}
 
 // ---------- 建筑表（与引擎一致） ----------
+// cat 分类：eco 经济贸易 / mil 军事国防 / civ 民生科教 / inf 基础设施
+// real：现实语义一句话（这个数在现实中指什么）；fx：各等级效果明细（含负面效果，P3）
+const BCAT={eco:"经济贸易",mil:"军事国防",civ:"民生科教",inf:"基础设施"};
 const BLD={
-  fort:{name:"堡垒",cost:[3000,16000,20000],time:[60,90,120],max:3,fx:["+50%防御","+100%防御","+200%防御"]},
-  tower:{name:"瞭望塔",cost:[3000,7000,15000],time:[30,60,90],max:3,fx:["视野2·+50%防御","视野3","视野4"]},
-  farm:{name:"农场",cost:[2000,3000,5000,7500,10000],time:[30,60,60,90,120],max:5,fx:["+2000人/分","+2500人/分","+3500人/分","+4000人/分","+5000人/分"]},
-  factory:{name:"工厂",cost:[3000,7500,20000],time:[60,90,120],max:3,fx:["人均+0.1（×2）","人均+0.2（×3）","人均+0.4（×5）"]},
-  port:{name:"港口",cost:[5000],time:[0],max:1,fx:["解锁出航"]},
-  camp:{name:"营地",cost:[7500],time:[0],max:1,fx:["兵耗减半"]},
-  lab:{name:"研究院",cost:[20000,30000,50000],time:[90,120,150],max:3,fx:["殖民0.8·战+25%·收+25%","殖民0.4","战+50%·收+50%"]},
+  fort:{name:"堡垒",icon:"🏰",cat:"mil",cost:[3000,16000,20000],time:[60,90,120],max:3,fx:["+50%防御","+100%防御","+200%防御"],real:"国防工事与要塞体系：威慑侵略、降低守军战争损耗"},
+  tower:{name:"瞭望塔",icon:"🗼",cat:"mil",cost:[3000,7000,15000],time:[30,60,90],max:3,fx:["视野2·+50%防御","视野3","视野4"],real:"侦察预警体系：情报视野决定战略主动权"},
+  farm:{name:"农场",icon:"🌾",cat:"civ",cost:[2000,3000,5000,7500,10000],time:[30,60,60,90,120],max:5,fx:["+2000人/分","+2500人/分","+3500人/分","+4000人/分","+5000人/分"],real:"农业供养人口：粮食产出决定人口增长"},
+  factory:{name:"工厂",icon:"🏭",cat:"eco",cost:[3000,7500,20000],time:[60,90,120],max:3,fx:["人均+0.1（×2）","人均+0.2（×3）","人均+0.4（×5）"],real:"制造业提升人均产出：工业化是税收主力"},
+  port:{name:"港口",icon:"🚢",cat:"inf",cost:[5000],time:[0],max:1,fx:["解锁出航"],real:"海运枢纽：跨海投送兵力与贸易"},
+  camp:{name:"营地",icon:"⛺",cat:"mil",cost:[7500],time:[0],max:1,fx:["兵耗减半"],real:"驻军营房降低后勤开支"},
+  lab:{name:"研究院",icon:"🔬",cat:"civ",cost:[20000,30000,50000],time:[90,120,150],max:3,fx:["殖民0.8·战+25%·收+25%","殖民0.4","战+50%·收+50%"],real:"科研进步：降低扩张成本、增强战斗力与生产率"},
+  club:{name:"夜总会",icon:"🍸",cat:"eco",cost:[4000,9000,18000],time:[60,90,120],max:3,
+    fx:["收入×2.5·该地人口增速-15%","收入×4·该地人口增速-25%","收入×6.5·该地人口增速-35%"],
+    real:"娱乐业拉动消费与税收，但夜生活降低劳动参与率与生育率"},
+  casino:{name:"赌场",icon:"🎰",cat:"eco",cost:[8000,16000,30000],time:[90,120,150],max:3,
+    fx:["期望收入×3·每秒随机±·人口增速-20%","期望收入×5·每秒随机±·人口增速-30%","期望收入×8·每秒随机±·人口增速-40%"],
+    real:"博彩业税利极高但盈亏逐日波动，且赌患流失居民"},
+  bazaar:{name:"黑市",icon:"🕶️",cat:"eco",cost:[5000,11000,22000],time:[60,90,120],max:3,
+    fx:["收入×2.2·民兵×0.5","收入×3.5·民兵×0.5","收入×5.5·民兵×0.5"],
+    real:"灰色经济繁荣财政，但治安恶化、民兵组织力瓦解"},
+  barracks:{name:"兵营",icon:"🎖️",cat:"mil",cost:[6000,12000,22000],time:[90,120,150],max:3,rd:[0.15,0.25,0.35],
+    fx:["民兵7%·征兵0.85元/人·人口增速-10%","民兵8%·征兵0.75元/人·人口增速-15%","民兵9%·征兵0.65元/人·人口增速-20%"],
+    real:"常备军训练民兵、降低征兵成本，但驻军占用劳动力"},
+  arsenal:{name:"兵工厂",icon:"💣",cat:"mil",cost:[9000,16000,28000],time:[90,120,150],max:3,
+    fx:["攻击+15%·收入-5%","攻击+30%·收入-10%","攻击+50%·收入-15%"],
+    real:"军工武装部队提升攻击力，但军工业挤占民用经济"},
+  road:{name:"高速公路",icon:"🛣️",cat:"inf",cost:[4000,9000],time:[60,90],max:2,
+    fx:["出发行军+25%","出发行军+50%"],
+    real:"交通网络降低运输成本：兵力与物资投送更快"},
+  univ:{name:"大学",icon:"🎓",cat:"civ",cost:[18000,32000],time:[120,160],max:2,
+    fx:["该地研究院等级+1（含无研究院时全局科技+6%）","该地研究院等级+2（封顶3，无研究院时全局科技+12%）"],
+    real:"高等教育放大科研机构成果；无研究院时仅小幅提升科技"},
+  hospital:{name:"医院",icon:"🏥",cat:"civ",cost:[4000,8000,14000],time:[60,90,120],max:3,
+    fx:["+600人/分·民兵恢复×1.5·收入-3%","+1000人/分·民兵恢复×2·收入-6%","+1600人/分·民兵恢复×3·收入-10%"],
+    real:"医疗降低死亡率、加快民防恢复，公共支出拖累收入"},
 };
 
 // ---------- 二进制数据（与 /map 渲染器一致） ----------
@@ -1983,14 +2018,15 @@ function havKm(A,B){
   return 6371*2*Math.asin(Math.sqrt(h));
 }
 function armySpeed(a){
-  // 当前段速度：陆 83km/s，海 166km/s
+  // 当前段速度：陆 83km/s，海 166km/s（高速公路出发地全军加速，P3）
   const legs=a.legs||[];
+  const m=a.spd_mult||1;
   let cum=0;
   for(const leg of legs){
     cum+=leg.km;
-    if(a.pos_km<cum)return leg.mode==="sea"?166:83;
+    if(a.pos_km<cum)return (leg.mode==="sea"?166:83)*m;
   }
-  return 83;
+  return 83*m;
 }
 function w2s(lon,lat,oxOff){
   return [X(lon)*scale+oxOff,Y(lat)*scale+oy];
@@ -2387,6 +2423,84 @@ function confirmSend(){
   renderPanel();schedule();
 }
 // ---------- 面板 ----------
+// 设施「建造/管理」双 Tab 状态（iOS Segmented Control，范式同外交弹窗）
+let PANEL_BTAB="build",PANEL_BCONF=null,PANEL_DCONF=null,PANEL_TAB_SEL=-1;
+function panelTab(t){PANEL_BTAB=t;PANEL_BCONF=null;PANEL_DCONF=null;renderPanel()}
+function panelBuildAsk(k){PANEL_BCONF=(PANEL_BCONF===k?null:k);PANEL_DCONF=null;renderPanel()}
+function panelBuildNo(){PANEL_BCONF=null;renderPanel()}
+function panelBuildDo(k){PANEL_BCONF=null;act("build",{region:SEL,type:k})}
+function panelUpg(k){act("build",{region:SEL,type:k})}
+function panelDemAsk(k){PANEL_DCONF=(PANEL_DCONF===k?null:k);PANEL_BCONF=null;renderPanel()}
+function panelDemNo(){PANEL_DCONF=null;renderPanel()}
+function panelDemDo(k){PANEL_DCONF=null;act("demolish",{region:SEL,type:k})}
+// 建造 Tab：只列未建成（且未在建造中）的设施，按分类分组；点击行 → 行内确认建造
+function panelBuildHTML(mineR,myMoney){
+  let out="";
+  for(const cat in BCAT){
+    const ks=Object.keys(BLD).filter(k=>BLD[k].cat===cat&&(mineR.b[k]||0)<BLD[k].max&&!mineR.queue.some(q=>q.type===k));
+    if(!ks.length)continue;
+    out+='<div class="dipGroup"><div class="sec">'+BCAT[cat]+'</div>';
+    for(const k of ks){
+      const sp=BLD[k],cur=mineR.b[k]||0,cost=sp.cost[cur],tm=sp.time[cur];
+      const cando=myMoney>=cost;
+      const conf=PANEL_BCONF===k;
+      out+='<div class="dipRow bRow'+(conf?" conf":"")+'"'+(cando
+        ?(' role="button" tabindex="0" onclick="panelBuildAsk(\''+k+'\')"'
+          +' onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();panelBuildAsk(\''+k+'\')}"')
+        :'')+'>'
+        +'<span class="bi">'+sp.icon+'</span><span class="name">'+sp.name+(cur?" Lv"+cur+"→"+(cur+1):"")+'</span>'
+        +'<span class="cost">'+fmt(cost)+'元'+(tm?" · "+tm+"s":"")+'</span>'
+        +'<div class="dim">'+sp.fx[cur]+'</div>'
+        +'<div class="dim">现实：'+sp.real+'</div>'
+        +(conf
+          ?'<div class="cfm">确认花费 '+fmt(cost)+' 元'+(tm?"（"+tm+" 秒建成）":"（立即建成）")+'？'
+           +'<button onclick="event.stopPropagation();panelBuildDo(\''+k+'\')">确认建造</button>'
+           +'<button class="ghost" onclick="event.stopPropagation();panelBuildNo()">取消</button></div>'
+          :(cando?"":'<span class="dim">资金不足</span>'))
+        +'</div>';
+    }
+    out+='</div>';
+  }
+  return out||'<div class="dim" style="margin:8px 0">全部设施已满级</div>';
+}
+// 管理 Tab：只列已建成（等级/当前效果/升级/拆除）与建造中队列；拆除行内二次确认（不返钱）
+function panelManageHTML(mineR,myMoney){
+  let out="";
+  if(mineR.queue.length){
+    out+='<div class="dipGroup"><div class="sec">建造中</div>';
+    for(const q of mineR.queue){
+      const sp=BLD[q.type]||{};
+      out+='<div class="dipRow"><span class="bi">'+(sp.icon||"🏗️")+'</span>'
+        +'<span class="name">'+(sp.name||q.type)+' Lv'+q.lvl+'</span>'
+        +'<span class="cost">剩余 '+Math.ceil(q.left)+'s</span></div>';
+    }
+    out+='</div>';
+  }
+  const built=Object.keys(mineR.b).filter(k=>mineR.b[k]>0&&BLD[k]);
+  if(built.length){
+    out+='<div class="dipGroup"><div class="sec">已建成（'+built.length+'）</div>';
+    for(const k of built){
+      const sp=BLD[k];
+      const cur=mineR.b[k],maxed=cur>=sp.max,inQ=mineR.queue.some(q=>q.type===k);
+      const cost=maxed?0:sp.cost[cur],tm=maxed?0:sp.time[cur];
+      const upOk=!maxed&&!inQ&&myMoney>=cost;
+      const conf=PANEL_DCONF===k;
+      out+='<div class="dipRow"><span class="bi">'+sp.icon+'</span><span class="name">'+sp.name+' <span class="tag">Lv'+cur+'</span></span>'
+        +'<div class="dim">当前效果：'+sp.fx[cur-1]+'</div>'
+        +'<div style="width:100%">'
+        +(maxed?'<span class="dim">已满级</span>'
+          :'<button onclick="panelUpg(\''+k+'\')"'+(upOk?"":" disabled")+'>升级 '+fmt(cost)+'元'+(tm?"·"+tm+"s":"")+'</button>'
+            +(inQ?'<span class="dim">升级建造中</span>':(upOk?"":'<span class="dim">资金不足</span>')))
+        +' <button class="warn" onclick="panelDemAsk(\''+k+'\')">拆除</button></div>'
+        +(conf?'<div class="cfm danger">拆除不返钱且立即失去效果，确认拆除'+sp.name+'？'
+          +'<button onclick="panelDemDo(\''+k+'\')">确认拆除</button>'
+          +'<button class="ghost" onclick="panelDemNo()">取消</button></div>':"")
+        +'</div>';
+    }
+    out+='</div>';
+  }
+  return out||'<div class="dim" style="margin:8px 0">该地块暂无设施</div>';
+}
 function closePanel(){SEL=-1;SEL_ARMY=0;renderPanel();schedule()}
 function renderPanel(){
   const p=document.getElementById("panel");
@@ -2470,31 +2584,31 @@ function renderPanel(){
   if(mineR){
     if(!mineR.conquest){
       const cap=Math.max(0,Math.floor(mineR.pop*0.2-mineR.recruited));
-      h+='<div>征兵（≤该地人口20%，还可征 '+fmt(cap)+'，1元/人）</div>';
+      // 兵营降低征兵单价（P3，显示与引擎 BARRACKS_RECRUIT_DISC 一致，实际扣费以服务端为准）
+      const bl=mineR.b.barracks||0;
+      const price=bl?(1-BLD.barracks.rd[bl-1]):1;
+      h+='<div>征兵（≤该地人口20%，还可征 '+fmt(cap)+'，'+price+'元/人'+(bl?" · 兵营折扣":"")+'）</div>';
       h+='<div><input id="recruitCount" type="number" min="1" max="'+cap+'" value="'+Math.min(cap,1000)+'">'
         +'<button onclick="recruitSel()"'+(cap<1?" disabled":"")+'>征兵</button></div>';
     }
     const myMoney=MY&&MY.me?MY.me.money:0;
-    h+='<div class="dim" style="margin-top:4px">设施（建造/升级/拆除）</div>';
-    for(const k in BLD){
-      const sp=BLD[k];
-      const cur=mineR.b[k]||0;
-      const inQ=mineR.queue.some(q=>q.type===k);
-      if(cur>=sp.max)continue;
-      const cost=sp.cost[cur],tm=sp.time[cur];
-      h+='<div class="bitem"><span class="nm"><b>'+sp.name+'</b> '+(cur?"Lv"+cur+"→"+(cur+1):"")+'</span>'
-        +'<button onclick="act(\'build\',{region:'+SEL+',type:\''+k+'\'})"'+((myMoney<cost||inQ)?" disabled":"")+'>'
-        +fmt(cost)+"元"+(tm?"·"+tm+"s":"")+"</button>"
-        +'<span class="dim">'+sp.fx[cur]+"</span></div>";
+    // ---- 设施「建造/管理」双 Tab（iOS Segmented Control） ----
+    // 建造=未建设施按分类分组；管理=已建成/建造中；空地只显示建造、建满只显示管理，两态自动切换
+    const hasBuildable=Object.keys(BLD).some(k=>(mineR.b[k]||0)<BLD[k].max&&!mineR.queue.some(q=>q.type===k));
+    const hasManaged=mineR.queue.length>0||Object.keys(mineR.b).some(k=>mineR.b[k]>0);
+    if(PANEL_TAB_SEL!==SEL){
+      PANEL_TAB_SEL=SEL;PANEL_BCONF=null;PANEL_DCONF=null;
+      PANEL_BTAB=hasBuildable?"build":"manage";
     }
-    const hasB=Object.keys(mineR.b).length;
-    if(hasB){
-      h+='<div style="margin-top:4px">';
-      for(const k in mineR.b){
-        h+='<button class="ghost" onclick="act(\'demolish\',{region:'+SEL+',type:\''+k+'\'})">拆除'+BLD[k].name+'</button>';
-      }
-      h+='</div>';
+    if(PANEL_BTAB==="build"&&!hasBuildable)PANEL_BTAB="manage";
+    if(PANEL_BTAB==="manage"&&!hasManaged)PANEL_BTAB="build";
+    if(hasBuildable&&hasManaged){
+      h+='<div id="panelSeg" role="tablist">'
+        +'<button class="segBtn'+(PANEL_BTAB==="build"?" sel":"")+'" role="tab" aria-selected="'+(PANEL_BTAB==="build")+'" onclick="panelTab(\'build\')">建造</button>'
+        +'<button class="segBtn'+(PANEL_BTAB==="manage"?" sel":"")+'" role="tab" aria-selected="'+(PANEL_BTAB==="manage")+'" onclick="panelTab(\'manage\')">管理</button>'
+        +'</div>';
     }
+    h+=(PANEL_BTAB==="build")?panelBuildHTML(mineR,myMoney):panelManageHTML(mineR,myMoney);
     if(mineR.troops>0){
       h+='<div style="margin-top:6px"><button onclick="MOVE_MODE={from:'+SEL+'};renderPanel()">⚔ 出兵（点击后选目的地）</button></div>';
       h+='<div><input id="disbandCount" type="number" min="1" max="'+mineR.troops+'" value="'+mineR.troops+'">'
