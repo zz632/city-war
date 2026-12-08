@@ -272,6 +272,8 @@ background:var(--surface);color:var(--text);border-radius:var(--radius-lg);paddi
 <script src="/static/js/socket.io.min.js"></script>
 <script>
 "use strict";
+// iframe 伪装入口：向壳页同步当前路径（刷新时壳页经 404 兜底原样透传回本页）
+try { if (window.self !== window.top) window.parent.postMessage({ type: 'cw_nav', path: location.pathname + location.search }, '*'); } catch (e) {}
 const W=4096, PPR=W/(2*Math.PI);
 const VTOP=Math.log(Math.tan(Math.PI/4+(85*Math.PI/180)/2));
 const VBOT=-Math.log(Math.tan(Math.PI/4+(60*Math.PI/180)/2));

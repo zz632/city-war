@@ -20,6 +20,11 @@ if ('serviceWorker' in navigator) {
     });
 }
 
+// iframe 伪装入口（ht.是.gay）：把当前路径同步给壳页，壳页 replaceState 后刷新可经 404 兜底原样回到本页
+if (window.self !== window.top) {
+    try { window.parent.postMessage({ type: 'cw_nav', path: location.pathname + location.search }, '*'); } catch (e) {}
+}
+
 // 密码显示/隐藏切换
 function togglePw(inputId, btn) {
     const input = document.getElementById(inputId);
