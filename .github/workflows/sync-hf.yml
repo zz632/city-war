@@ -1,0 +1,53 @@
+# 同步部署到 Hugging Face Space（zz632/city-war）
+# push 到 main 或手动触发（workflow_dispatch）时，云对云全量上传
+name: Sync to HF Space
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: hf-deploy
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install huggingface_hub
+        run: pip install -q huggingface_hub
+
+      - name: Upload to HF Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          from huggingface_hub import HfApi
+
+          IGNORE = [
+              ".git*", ".github/*", "citywar-entry/*", "data/*", "node_modules/*",
+              "__pycache__/*", "**/__pycache__/*", "*.pyc", ".DS_Store",
+              "CHANGELOG.local.md", "gen_icons.py", "auto_push.sh",
+              "proxy_rescue.py", "hf_deploy.py", "*.local.md",
+          ]
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          api.upload_folder(
+              folder_path=".",
+              repo_id="zz632/city-war",
+              repo_type="space",
+              commit_message="deploy: from GitHub Actions",
+              ignore_patterns=IGNORE,
+          )
+          print("HF_UPLOAD_OK")
+          PYEOF
