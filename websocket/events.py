@@ -680,6 +680,9 @@ def _register():
             'send': lambda: game.send_troops(player_id, args.get('from'), args.get('to'), args.get('count', 0)),
             'disband': lambda: game.disband(player_id, args.get('region'), args.get('count', 0)),
             'set_mil': lambda: game.set_mil(player_id, args.get('region'), bool(args.get('public'))),
+            # 双树（S10）：研究科技 / 推进国策（args.id = 节点 id）
+            'start_research': lambda: game.start_research(player_id, args.get('id')),
+            'start_focus': lambda: game.start_focus(player_id, args.get('id')),
         }.get(act)
         if not fn:
             _emit('mm_error', {'message': '未知操作'}, room=request.sid)

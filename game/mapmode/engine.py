@@ -36,7 +36,7 @@ ECON_UNION_CAP = 0.6             # 经济同盟：加成封顶 +60%（防多国�
 
 # 建筑（名称/各等级花费/建造秒数(已减半)/效果）
 # 分类（前端 BLD 同步）：经济贸易 factory/club/casino/bazaar · 军事国防 fort/tower/camp/barracks/arsenal
-#              民生科教 farm/lab/univ/hospital · 基础设施 port/road
+#              民生科教 farm/lab/univ/hospital · 市政政治 administration · 基础设施 port/road
 BUILDINGS = {
     'fort':     {'name': '堡垒',   'cost': [3000, 16000, 20000],        'time': [60, 90, 120],   'max': 3},
     'tower':    {'name': '瞭望塔', 'cost': [3000, 7000, 15000],         'time': [30, 60, 90],    'max': 3},
@@ -45,6 +45,8 @@ BUILDINGS = {
     'port':     {'name': '港口',   'cost': [5000],                      'time': [0],             'max': 1},
     'camp':     {'name': '营地',   'cost': [7500],                      'time': [0],             'max': 1},
     'lab':      {'name': '研究院', 'cost': [20000, 30000, 50000],       'time': [90, 120, 150],  'max': 3},
+    # 行政院（双树 S10）：解锁国策树；造价 = 原研究院一级；单级不可升级；每玩家全局限建 1 座（跨区域查重，build() 内实现）
+    'administration': {'name': '行政院', 'cost': [20000], 'time': [90], 'max': 1},
     # ---- P3 新增 8 建筑（量级对齐现有建筑：人均加成口径同工厂，费用/工期同档） ----
     'club':     {'name': '夜总会', 'cost': [4000, 9000, 18000],         'time': [60, 90, 120],   'max': 3},
     'casino':   {'name': '赌场',   'cost': [8000, 16000, 30000],        'time': [90, 120, 150],  'max': 3},
@@ -58,9 +60,10 @@ BUILDINGS = {
 FARM_POP_PER_MIN = [2000, 2500, 3500, 4000, 5000]            # 农场每分钟加人口
 FACTORY_INCOME_BONUS = [0.1, 0.2, 0.4]                       # 工厂人均收入加成（元/人/分钟，加法）：人均 0.2/0.3/0.5 = ×2/×3/×5（平衡修复：原 ×10 过强）
 FORT_DEF_BONUS = [0.5, 1.0, 2.0]                             # 堡垒防御加成
-LAB_COLONIZE_PRICE = [1.0, 0.8, 0.4]                         # 殖民价 元/km²（按研究院最高等级）
-LAB_COMBAT_BONUS = [0.0, 0.25, 0.25, 0.5]                    # 研究院战斗力加成（P2 已定稿：有效兵力增攻）
-LAB_INCOME_MULT = [1.0, 1.25, 1.25, 1.5]                     # 研究院收入加成
+# ---- 研究院/大学（双树 S10 重定义：研究院只负责解锁科技树与研究速度，原殖民价/收入/战斗被动全部移除，
+#      由科技树节点重新提供；大学改为放大研究速度等效等级，兜底全局科技加成保留） ----
+COLONIZE_PRICE_BASE = 1.0                                    # 殖民价基础价 元/km²（原 L0 研究院价；降价改由科技树提供）
+LAB_SPEED_MULT = [0.0, 1.0, 1.5, 2.0]                        # 研究速度倍率（按研究院等效等级 L0~L3：L0=未建不能研究，L1×1/L2×1.5/L3×2）
 
 # ---- P3 新建筑效果常量（全部集中在 _region_income_per_sec / tick / 征兵 / 行军 / 战斗结算处接入，不旁路） ----
 CLUB_INCOME_BONUS = [0.15, 0.3, 0.55]        # 夜总会人均收入加成（加法口径同工厂）：×2.5/×4/×6.5
@@ -83,6 +86,116 @@ HOSPITAL_INCOME_MALUS = [0.03, 0.06, 0.1]    # 医院：该地收入下降（公
 ROAD_MARCH_BONUS = [0.25, 0.5]               # 高速公路：从该地出发的军队行军速度 +25%/+50%
 MILITIA_RECOVER_SECS = 120                   # 民兵参战后耗尽 → 120 秒线性恢复至满（医院按倍率加速）
 MILITIA_AVAIL_FLOOR = 0.25                   # 恢复期民兵保底比例（防止耗尽期被零兵力瞬间攻陷）
+
+# ================= 科技树 / 国策树（HoI4 风格双树，S10） =================
+# 科技树（15 节点，3 分支）：需先建研究院解锁；研究 = 钱 + 时间，同一玩家同时只能研究一项；
+#   实际时长 = 基础时长 ÷ 研究速度倍率（LAB_SPEED_MULT[研究院等效等级]，L1×1/L2×1.5/L3×2）。
+#   费用/时长按现有建筑量级标定： roots 8000 元/120s，二环 12000~14000/150s，三环 18000/180s，顶点 24000~26000/200s。
+# 国策树（12 节点，3 分支×4 线性）：需先建行政院解锁；同时只能推进一个国策，倒计时完成永久生效；
+#   固定时长（无建筑速度修正，现实语义：官僚体系统筹国策推进），费用为政治/行政开支量级（比科技便宜）。
+# fx 为效果键值（加法叠加，聚合见 _tree_fx），键 → 接入点：
+#   income→_income_mult · colonize_price→_colonize_price · colonize_speed→colonize 冷却 · march→_speed_at
+#   recruit_disc→recruit · factory→_region_income_per_sec(工厂加成乘算) · militia_add→_start_battle 民兵
+#   pop_growth→_pop_growth_mult · atk→_combat_bonus · def→_resolve_battle_tick 守方减伤
+#   ally_atk→_resolve_battle_tick 攻方（与盟友共同作战时） · war_cd_mult→declare_war 冷却
+#   sanction_resist→_sanction_pct · dip_free_count→国策完成时累加树状态 dip_free（外交免冷却次数）
+TECH_TREE = {
+    # 💰 经济分支
+    'tax_reform':   {'name': '税制改革',   'icon': '💰', 'br': 'eco', 'req': [],
+                     'cost': 8000,  't': 120,
+                     'fx': {'income': 0.10}, 'real': '现代税收体系：扩大税基、提升财政汲取能力'},
+    'fiscal':       {'name': '财政体系',   'icon': '🏦', 'br': 'eco', 'req': ['tax_reform'],
+                     'cost': 12000, 't': 150,
+                     'fx': {'income': 0.15}, 'real': '预算与国库制度：财政管理规范化'},
+    'central_bank': {'name': '中央银行',   'icon': '🏛', 'br': 'eco', 'req': ['fiscal'],
+                     'cost': 18000, 't': 180,
+                     'fx': {'income': 0.20}, 'real': '货币发行与宏观调控中枢'},
+    'comcode':      {'name': '商业法典',   'icon': '📜', 'br': 'eco', 'req': ['fiscal'],
+                     'cost': 14000, 't': 150,
+                     'fx': {'recruit_disc': 0.20}, 'real': '统一商法降低招募与动员的交易成本'},
+    'patent':       {'name': '专利制度',   'icon': '💡', 'br': 'eco', 'req': ['central_bank'],
+                     'cost': 20000, 't': 180,
+                     'fx': {'factory': 0.25}, 'real': '产权激励创新，放大工厂生产效率'},
+    # ⚔️ 军事分支
+    'army_reform':  {'name': '军制改革',   'icon': '⚔️', 'br': 'mil', 'req': [],
+                     'cost': 8000,  't': 120,
+                     'fx': {'atk': 0.08}, 'real': '近代军制：操典与编制标准化'},
+    'logistics':    {'name': '后勤体系',   'icon': '🚚', 'br': 'mil', 'req': ['army_reform'],
+                     'cost': 12000, 't': 150,
+                     'fx': {'march': 0.20}, 'real': '补给线与运输动员体系'},
+    'elite':        {'name': '精锐训练',   'icon': '🎯', 'br': 'mil', 'req': ['logistics'],
+                     'cost': 18000, 't': 180,
+                     'fx': {'atk': 0.15}, 'real': '职业化军官团与精兵训练'},
+    'fortification': {'name': '工事学',    'icon': '🧱', 'br': 'mil', 'req': ['logistics'],
+                     'cost': 14000, 't': 150,
+                     'fx': {'militia_add': 0.03}, 'real': '国民工事训练：全民防务素养提升民兵战力'},
+    'genstaff':     {'name': '总参谋部',   'icon': '🗺️', 'br': 'mil', 'req': ['elite', 'fortification'],
+                     'cost': 24000, 't': 200,
+                     'fx': {'atk': 0.20}, 'real': '统一参谋本部：诸军兵种联合作战指挥'},
+    # 🧭 殖民分支
+    'navigation':   {'name': '领航术',     'icon': '🧭', 'br': 'col', 'req': [],
+                     'cost': 8000,  't': 120,
+                     'fx': {'colonize_price': 0.15}, 'real': '远洋航海技术降低海外扩张成本'},
+    'governor':     {'name': '殖民总督府', 'icon': '🎪', 'br': 'col', 'req': ['navigation'],
+                     'cost': 14000, 't': 150,
+                     'fx': {'colonize_price': 0.20}, 'real': '殖民地行政体系：统治成本摊薄'},
+    'immigration':  {'name': '移民政策',   'icon': '🛳️', 'br': 'col', 'req': ['governor'],
+                     'cost': 18000, 't': 180,
+                     'fx': {'pop_growth': 0.25}, 'real': '鼓励移民垦殖，人口快速增长'},
+    'overseas':     {'name': '海外领',     'icon': '🌍', 'br': 'col', 'req': ['governor'],
+                     'cost': 18000, 't': 180,
+                     'fx': {'colonize_speed': 0.50}, 'real': '海外领地体系：扩张速度大幅提升'},
+    'charter':      {'name': '帝国宪章',   'icon': '👑', 'br': 'col', 'req': ['immigration', 'overseas'],
+                     'cost': 26000, 't': 200,
+                     'fx': {'colonize_price': 0.10, 'income': 0.05}, 'real': '帝国法统整合本土与海外领：扩张与财政双赢'},
+}
+FOCUS_TREE = {
+    # 🏛️ 政治分支（战时体制 → 国家认同）
+    'war_economy':  {'name': '战时经济',   'icon': '🏭', 'br': 'pol', 'req': [],
+                     'cost': 6000,  't': 180,
+                     'fx': {'income': 0.15, 'pop_growth': -0.10}, 'real': '经济转入战时轨道：产出提升但民生受压'},
+    'mobilization': {'name': '总动员',     'icon': '📢', 'br': 'pol', 'req': ['war_economy'],
+                     'cost': 10000, 't': 240,
+                     'fx': {'militia_add': 0.04}, 'real': '全国总动员令：民兵比例扩大'},
+    'nat_hero':     {'name': '国家英雄',   'icon': '🏅', 'br': 'pol', 'req': ['mobilization'],
+                     'cost': 14000, 't': 300,
+                     'fx': {'atk': 0.05, 'def': 0.05}, 'real': '塑造战争英雄符号，全军士气攻防兼备'},
+    'patriotism':   {'name': '爱国主义',   'icon': '🎖️', 'br': 'pol', 'req': ['nat_hero'],
+                     'cost': 18000, 't': 360,
+                     'fx': {'militia_add': 0.02, 'atk': 0.03}, 'real': '国家认同凝聚民兵并鼓舞攻击'},
+    # 🚩 扩张分支（炮舰外交路线）
+    'fleet_plan':   {'name': '舰队规划',   'icon': '⚓', 'br': 'exp', 'req': [],
+                     'cost': 6000,  't': 180,
+                     'fx': {'colonize_speed': 0.40}, 'real': '海军造舰计划支撑快速海外扩张'},
+    'gunboat':      {'name': '枪炮外交',   'icon': '🔫', 'br': 'exp', 'req': ['fleet_plan'],
+                     'cost': 10000, 't': 240,
+                     'fx': {'war_cd_mult': -0.50}, 'real': '炮舰政策：以武力为后盾，宣战更无顾忌（宣战冷却减半）'},
+    'blitz':        {'name': '闪电战',     'icon': '⚡', 'br': 'exp', 'req': ['gunboat'],
+                     'cost': 14000, 't': 300,
+                     'fx': {'march': 0.25}, 'real': '装甲集群突袭学说：行军速度大幅提升'},
+    'imperialism':  {'name': '帝国主义',   'icon': '🗡️', 'br': 'exp', 'req': ['blitz'],
+                     'cost': 18000, 't': 360,
+                     'fx': {'colonize_price': 0.25}, 'real': '帝国扩张政策：殖民成本大幅下降'},
+    # 🤝 外交分支（大国斡旋路线）
+    'ally_spirit':  {'name': '联盟精神',   'icon': '🤝', 'br': 'dip', 'req': [],
+                     'cost': 6000,  't': 180,
+                     'fx': {'ally_atk': 0.10}, 'real': '盟军协同作战条令：与盟友并肩作战时攻击提升'},
+    'gazette':      {'name': '万国公报',   'icon': '📰', 'br': 'dip', 'req': ['ally_spirit'],
+                     'cost': 10000, 't': 240,
+                     'fx': {'dip_free_count': 1}, 'real': '国际舆论平台：外交行动免冷却次数 +1'},
+    'sanction_res': {'name': '制裁韧性',   'icon': '🛡️', 'br': 'dip', 'req': ['gazette'],
+                     'cost': 14000, 't': 300,
+                     'fx': {'sanction_resist': 0.50}, 'real': '反制裁经济韧性：受联合制裁时收入损失减半'},
+    'great_power':  {'name': '大国地位',   'icon': '🌐', 'br': 'dip', 'req': ['sanction_res'],
+                     'cost': 18000, 't': 360,
+                     'fx': {'dip_free_count': 1}, 'real': '公认大国话语权：外交免冷却次数再 +1'},
+}
+# ---- 冷却机制（S10 新引入，供国策修正；现实语义：国家行动的国际/行政节奏限制） ----
+COLONIZE_CD_SECS = 20                        # 殖民冷却（基础秒）；殖民速度 +X% → 冷却 ÷ (1+X%)，接入 colonize()
+WAR_CD_SECS = 120                            # 宣战冷却（基础秒）；枪炮外交 ×0.5，接入 declare_war()
+DIP_CD_SECS = 30                             # 外交提案冷却（基础秒）；免冷却次数 = 树状态 dip_free，接入 dip_propose()
+
+SNAPSHOT_VER = 3                             # 快照版本号（v3：新增 trees / war_cd / dip_cd / col_cd；v2 及更早无树字段 = 空树恢复）
 
 # 战斗公式（P1/P2/P3 已定稿）：防御减伤型——守方堡垒减少每秒损失，
 # 研究院提升输出；慢速损耗，均势约 60 秒分胜负
@@ -206,6 +319,13 @@ class MapGame:
         # ---- 条约 VII（规则 21：军备限制/国际仲裁） ----
         self.armlimits = {}     # (a,b) 有序对 -> cap：军备限制（双方总兵力上限，自动拦截征兵）
         self.dip_log = []       # 引擎侧外交事件广播队列（随 mm_delta 推送）
+        # ---- 科技树 / 国策树（S10）：pid(str) -> 树状态（倒计时用引擎时钟 self.sec，暂停自然冻结） ----
+        self.tree = {}          # pid -> {'techs_done':[], 'tech_prog':{id,end_at,total}|None,
+                                #        'focus_done':[], 'focus_prog':{...}|None, 'dip_free':int}
+        # 行动冷却（对局秒 self.sec 为基准，暂停冻结）：殖民速度/枪炮外交/万国公报等国策的修正对象
+        self.col_cd = {}        # pid -> 殖民冷却截止对局秒
+        self.war_cd = {}        # pid -> 宣战冷却截止对局秒
+        self.dip_cd = {}        # pid -> 外交提案冷却截止对局秒（免冷却次数存于 tree.dip_free）
 
     # ---------- 选地 ----------
     def pick(self, pid, region_i):
@@ -352,8 +472,9 @@ class MapGame:
         return max(0, int(PEACE_SECONDS - self.sec)) if self.phase == 'playing' else 0
 
     def _lab_level(self, pid):
-        """玩家最高研究院等级（P3：研究院所在地的大学放大该地研究院，等级计算 +1/+2，封顶 3；
-        无研究院的地块上的大学不参与放大——小幅度全局加成见 _combat_bonus）"""
+        """研究院等效等级（双树 S10：只用于研究速度倍率，不再提供殖民价/收入/战斗加成）：
+        P3 大学放大——研究院所在地的大学使等级计算 +1/+2，封顶 3；
+        无研究院的地块上的大学不参与放大（大学兜底全局科技加成见 _combat_bonus）"""
         lvl = 0
         for i in self._player_regions(pid):
             b = self.regions[i]['b']
@@ -362,11 +483,126 @@ class MapGame:
                 lvl = max(lvl, min(3, lab + b.get('univ', 0)))
         return lvl
 
+    # ---------- 科技树 / 国策树（S10） ----------
+    def _tstate(self, pid):
+        """取（懒建）玩家树状态；旧快照恢复后首次访问时补建"""
+        sp = str(pid)
+        st = self.tree.get(sp)
+        if st is None:
+            st = {'techs_done': [], 'tech_prog': None,
+                  'focus_done': [], 'focus_prog': None, 'dip_free': 0}
+            self.tree[sp] = st
+        return st
+
+    def _tree_fx(self, pid):
+        """玩家已完成科技+国策的效果加总（同类加法叠加；fx 键 → 接入点见常量区注释）"""
+        st = self.tree.get(str(pid))
+        fx = {}
+        if not st:
+            return fx
+        for nid in st['techs_done'] + st['focus_done']:
+            node = TECH_TREE.get(nid) or FOCUS_TREE.get(nid)
+            if not node:
+                continue
+            for k, v in node['fx'].items():
+                fx[k] = fx.get(k, 0.0) + v
+        return fx
+
+    def _fx(self, pid, key, default=0.0):
+        return self._tree_fx(pid).get(key, default)
+
+    def _has_admin(self, pid):
+        """玩家是否已建成行政院（国策树解锁条件）"""
+        for i in self._player_regions(pid):
+            if self.regions[i]['b'].get('administration'):
+                return True
+        return False
+
+    def _research_speed(self, pid):
+        """研究速度倍率（研究院等效等级 → ×0/×1/×1.5/×2；×0 = 未建研究院不能研究）"""
+        return LAB_SPEED_MULT[self._lab_level(pid)]
+
+    def start_research(self, pid, tech_id):
+        """开始研究一项科技：费用立扣，倒计时 = 基础时长 ÷ 研究速度倍率；同时只能研究一项"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            p = self.players.get(pid)
+            if not p or not p.alive:
+                return False, '玩家不存在'
+            node = TECH_TREE.get(str(tech_id))
+            if not node:
+                return False, '未知科技'
+            st = self._tstate(pid)
+            if str(tech_id) in st['techs_done']:
+                return False, '该科技已完成'
+            missing = [TECH_TREE[r]['name'] for r in node['req'] if r not in st['techs_done']]
+            if missing:
+                return False, '需要前置科技：' + '、'.join(missing)
+            if st['tech_prog']:
+                return False, '已有研究进行中（同一时间只能研究一项）'
+            spd = self._research_speed(pid)
+            if spd <= 0:
+                return False, '需要先建造研究院才能研究科技'
+            if p.money < node['cost']:
+                return False, '资金不足（需 %d 元）' % node['cost']
+            p.money -= node['cost']
+            dur = node['t'] / spd   # 研究速度倍率（研究院 L1×1/L2×1.5/L3×2）
+            st['tech_prog'] = {'id': str(tech_id), 'end_at': self.sec + dur, 'total': dur}
+            return True, ''
+
+    def start_focus(self, pid, focus_id):
+        """开始推进一项国策：需已建行政院；固定时长倒计时（无建筑速度修正）；同时只能推进一个"""
+        with self.lock:
+            if self.phase != 'playing' or self.paused:
+                return False, '游戏未开始或已暂停'
+            p = self.players.get(pid)
+            if not p or not p.alive:
+                return False, '玩家不存在'
+            node = FOCUS_TREE.get(str(focus_id))
+            if not node:
+                return False, '未知国策'
+            st = self._tstate(pid)
+            if str(focus_id) in st['focus_done']:
+                return False, '该国策已完成'
+            missing = [FOCUS_TREE[r]['name'] for r in node['req'] if r not in st['focus_done']]
+            if missing:
+                return False, '需要前置国策：' + '、'.join(missing)
+            if st['focus_prog']:
+                return False, '已有国策推进中（同一时间只能推进一个）'
+            if not self._has_admin(pid):
+                return False, '需要先建造行政院才能推进国策'
+            if p.money < node['cost']:
+                return False, '资金不足（需 %d 元）' % node['cost']
+            p.money -= node['cost']
+            st['focus_prog'] = {'id': str(focus_id), 'end_at': self.sec + node['t'],
+                                'total': node['t']}   # 固定时长，无速度修正
+            return True, ''
+
+    def _trees_view(self, pid):
+        """本人科技/国策树状态（私密视图，观战者/无 pid 返回 None）"""
+        if pid is None:
+            return None
+        st = self.tree.get(str(pid))
+        if not st:
+            return {'techs_done': [], 'tech_prog': None,
+                    'focus_done': [], 'focus_prog': None, 'dip_free': 0}
+        return {'techs_done': list(st['techs_done']),
+                'tech_prog': dict(st['tech_prog']) if st['tech_prog'] else None,
+                'focus_done': list(st['focus_done']),
+                'focus_prog': dict(st['focus_prog']) if st['focus_prog'] else None,
+                'dip_free': int(st.get('dip_free', 0))}
+
+    def _colonize_rate(self, pid):
+        """殖民单价 元/km²（原研究院被动移除后 = 基础价 × 科技折减，下限 0.05 防零价）"""
+        return max(0.05, COLONIZE_PRICE_BASE * (1.0 - self._fx(pid, 'colonize_price')))
+
     def _colonize_price(self, pid, area):
-        return area * LAB_COLONIZE_PRICE[self._lab_level(pid)]
+        return area * self._colonize_rate(pid)
 
     def _income_mult(self, pid):
-        return LAB_INCOME_MULT[self._lab_level(pid)]
+        """收入倍率（原研究院被动移除）= 1 + 科技/国策收入加成（加法叠加）"""
+        return 1.0 + self._fx(pid, 'income')
 
     def _econ_mult(self, pid):
         """经济同盟收入倍率：每个在盟伙伴 +15%，总加成封顶 +60%（防多国抱团滚雪球）"""
@@ -394,7 +630,9 @@ class MapGame:
         """单地块每秒收入（P3 统一计算链：工厂与商业娱乐同口径加法 → 负面建筑折减 → 研究院/同盟倍率）。
         赌场每秒随机波动只在 tick 结算处叠加，此处一律取期望值"""
         b = r.get('b', {})
-        fac = FACTORY_INCOME_BONUS[b.get('factory', 0) - 1] if b.get('factory') else 0.0
+        # 专利制度（S10 科技）：工厂效果 +25%（乘算工厂人均加成）
+        fac = FACTORY_INCOME_BONUS[b.get('factory', 0) - 1] * (1.0 + self._fx(pid, 'factory')) \
+            if b.get('factory') else 0.0
         # 商业娱乐建筑（夜总会/赌场/黑市）人均收入加成，与工厂同口径加法叠加
         eco = 0.0
         if b.get('club'):
@@ -414,9 +652,10 @@ class MapGame:
         return r['pop'] / INCOME_DIVISOR * ((0.1 + fac + eco) / 0.1) \
             * (1.0 - malus) * self._income_mult(pid) * self._econ_mult(pid)
 
-    def _pop_growth_mult(self, r):
-        """该地人口增速修正（0~1）：夜总会/赌场/兵营拖累（夜生活、驻军占用劳动力），
-        只作用于本地人口增长（农场），不影响医院带来的独立人口增长"""
+    def _pop_growth_mult(self, r, pid=None):
+        """该地人口增速修正（≥0）：夜总会/赌场/兵营拖累（夜生活、驻军占用劳动力），
+        只作用于本地人口增长（农场），不影响医院带来的独立人口增长；
+        科技/国策人口增速（移民政策 +25% / 战时经济 -10%）按所有者全局修正"""
         b = r.get('b', {})
         slow = 0.0
         if b.get('club'):
@@ -425,7 +664,8 @@ class MapGame:
             slow += CASINO_POP_SLOW[b['casino'] - 1]
         if b.get('barracks'):
             slow += BARRACKS_POP_SLOW[b['barracks'] - 1]
-        return max(0.0, 1.0 - slow)
+        growth = 1.0 + (self._fx(pid, 'pop_growth') if pid is not None else 0.0)
+        return max(0.0, (1.0 - slow) * growth)
 
     def _region_militia_mult(self, r):
         """该地民兵生成比例倍率（P3）：兵营扩编 ×1.4~1.8、黑市治安恶化 ×0.5，连乘叠加"""
@@ -458,25 +698,41 @@ class MapGame:
         caps = [cap for pr, cap in self.armlimits.items() if str(pid) in pr]
         return min(caps) if caps else None
 
-    def _combat_bonus(self, pid):
-        """研究院战斗力加成（大学可放大，见 _lab_level）；技术共享条约下取双方最高研究院加成（科技援助）。
-        兜底（P3）：玩家建了大学但全域无研究院时，大学提供小幅全局科技加成"""
-        lvl = self._lab_level(pid)
-        bonus = LAB_COMBAT_BONUS[lvl]
-        if lvl == 0:
+    def _own_atk_bonus(self, pid):
+        """玩家自身攻击加成（双树 S10：原研究院战斗被动移除，攻击加成由科技/国策提供；
+        大学兜底保留——全域无研究院时小幅全局科技加成）"""
+        bonus = self._fx(pid, 'atk')
+        if self._lab_level(pid) == 0:
             u = 0
             for i in self._player_regions(pid):
                 u = max(u, self.regions[i]['b'].get('univ', 0))
             if u:
                 bonus += UNIV_SOLO_TECH_BONUS[u - 1]
+        return bonus
+
+    def _combat_bonus(self, pid):
+        """玩家攻击加成；技术共享条约下取双方最高攻击加成（科技援助语义不变，
+        原取研究院加成改为取双树攻击加成）"""
+        bonus = self._own_atk_bonus(pid)
         sp = str(pid)
         for pr in self.techshares:
             if sp in pr:
                 other = pr[0] if pr[1] == sp else pr[1]
                 op = self.players.get(other)
                 if op and op.alive:
-                    bonus = max(bonus, LAB_COMBAT_BONUS[self._lab_level(other)])
+                    bonus = max(bonus, self._own_atk_bonus(other))
         return bonus
+
+    def _fighting_with_ally(self, pid, enemy):
+        """联盟精神判定：pid 是否有盟友正与 enemy 交战（同盟战争 = 与盟友并肩对同一敌人作战）"""
+        sp = str(pid)
+        for pr in self.allies:
+            if sp not in pr:
+                continue
+            ally = pr[0] if pr[1] == sp else pr[1]
+            if self._tpair(ally, enemy) in self.wars:
+                return True
+        return False
 
     # ---------- 殖民 ----------
     def colonize(self, pid, region_i):
@@ -498,10 +754,16 @@ class MapGame:
             near = any(mdata.adjacent(own, region_i) for own in self._player_regions(pid))
             if not near and not has_garrison:
                 return False, '只能殖民相邻或军队已到达的无人土地'
+            # 殖民冷却（S10 新机制，科技「海外领/舰队规划」殖民速度的修正对象）：
+            # 冷却 = 基础 20 秒 ÷ (1 + 殖民速度加成)，暂停时随引擎时钟冻结
+            until = self.col_cd.get(str(pid), 0)
+            if self.sec < until:
+                return False, '殖民冷却中（剩 %d 秒）' % int(until - self.sec)
             price = self._colonize_price(pid, meta['a'])
             if p.money < price:
                 return False, '资金不足（需 %d 元）' % int(price)
             p.money -= price
+            self.col_cd[str(pid)] = self.sec + COLONIZE_CD_SECS / (1.0 + self._fx(pid, 'colonize_speed'))
             if r:
                 r['owner'] = pid
                 r['conquest'] = False
@@ -542,8 +804,10 @@ class MapGame:
             if count > cap:
                 return False, '超过征兵上限（该地人口的20%%，还可征 %d 人）' % int(cap)
             # 兵营（P3）：常备军训导体系降低征兵成本，1 元/兵 → 按等级折扣（0.85/0.75/0.65 元）
+            # 商业法典（S10 科技）：征兵成本再 -20%（统一商法降低招募交易成本）
             disc = BARRACKS_RECRUIT_DISC[r['b'].get('barracks', 0) - 1] if r['b'].get('barracks') else 0.0
-            cost = count * (1.0 - disc)
+            disc += self._fx(pid, 'recruit_disc')
+            cost = count * max(0.1, 1.0 - disc)
             if p.money < cost:
                 return False, '资金不足（需 %d 元）' % int(cost)
             p.money -= cost
@@ -571,6 +835,12 @@ class MapGame:
                 return False, '该设施已满级'
             if btype == 'fort' and int(region_i) in self.dmz:
                 return False, '非军事区内禁止修建堡垒'
+            # 行政院（S10）：每玩家全局限建 1 座（跨区域查重，含建造中队列），单级不可升级（max=1）
+            if btype == 'administration':
+                for ri2, rr2 in self.regions.items():
+                    if rr2['owner'] == pid and (rr2['b'].get('administration')
+                                                or any(q['type'] == 'administration' for q in rr2['queue'])):
+                        return False, '行政院每国仅能建造一座'
             nxt = cur + 1
             cost = spec['cost'][nxt - 1]
             if p.money < cost:
@@ -705,17 +975,17 @@ class MapGame:
                 owner = self.players.get(r['owner'])
                 if not owner or not owner.alive:
                     continue
-                # 收入：统一计算链（人口 × 人均[工厂+商业娱乐] × 负面折减 × 研究院倍率 × 经济同盟）
+                # 收入：统一计算链（人口 × 人均[工厂+商业娱乐] × 负面折减 × 科技/国策收入倍率 × 经济同盟）
                 income = self._region_income_per_sec(r, r['owner'])
                 # 赌场（P3）：每秒收入随机波动（±，期望为正），只在结算此刻叠加
                 if r['b'].get('casino'):
                     income *= 1.0 + random.uniform(CASINO_SWING[0], CASINO_SWING[1])
                 owner.money += income * (1.0 - self._sanction_pct(r['owner'])) * dt
-                # 农场：每分钟持续加人口（夜总会/赌场/兵营拖累该地增速，P3）
+                # 农场：每分钟持续加人口（夜总会/赌场/兵营拖累该地增速，P3；移民政策/战时经济全局增速，S10）
                 farm = r['b'].get('farm', 0)
                 hosp = r['b'].get('hospital', 0)
                 if farm:
-                    r['pop'] += FARM_POP_PER_MIN[farm - 1] / 60.0 * self._pop_growth_mult(r) * dt
+                    r['pop'] += FARM_POP_PER_MIN[farm - 1] / 60.0 * self._pop_growth_mult(r, r['owner']) * dt
                     dirty_regions.add(i)
                 # 医院（P3）：独立人口增长（医疗降低死亡率，不依赖农场，不受夜生活拖累）
                 if hosp:
@@ -742,6 +1012,26 @@ class MapGame:
                     r['queue'] = [q for q in r['queue'] if q['left'] > 0]
                     dirty_regions.add(i)
                 dirty_players.add(r['owner'])
+
+            # 1a+) 科技/国策倒计时（双树 S10）：到点完成 → 永久生效，随 dirty_players 增量广播（my_tree）
+            for sp, st in list(self.tree.items()):
+                p = self.players.get(sp)
+                if not p or not p.alive:
+                    continue
+                tp = st.get('tech_prog')
+                if tp and self.sec >= tp['end_at']:
+                    st['tech_prog'] = None
+                    st['techs_done'].append(tp['id'])
+                    dirty_players.add(sp)
+                fp = st.get('focus_prog')
+                if fp and self.sec >= fp['end_at']:
+                    st['focus_prog'] = None
+                    st['focus_done'].append(fp['id'])
+                    node = FOCUS_TREE.get(fp['id'])
+                    # 国策即时结算效果：外交免冷却次数（万国公报/大国地位，存入树状态随快照持久化）
+                    if node and node['fx'].get('dip_free_count'):
+                        st['dip_free'] = st.get('dip_free', 0) + int(node['fx']['dip_free_count'])
+                    dirty_players.add(sp)
 
             # 1b) 岁币（规则 14.5）：每秒资金流，付不出则付余额下限
             for tid in list(self.tributes.keys()):
@@ -971,6 +1261,7 @@ class MapGame:
     def to_snapshot(self):
         with self.lock:
             return {
+                'v': SNAPSHOT_VER,   # 快照版本号（v3 新增 trees/冷却字段；旧版本由 from_snapshot 兼容）
                 'room_id': self.room_id,
                 'phase': self.phase,
                 'elim_order': list(self.elim_order),
@@ -1012,6 +1303,16 @@ class MapGame:
                 'penalties': [{'kind': k, 'pair': list(pr), 'amts': {str(p): a for p, a in v.items()}}
                               for (k, pr), v in self.penalties.items()],
                 'armlimits': [[list(k), v] for k, v in self.armlimits.items()],
+                # ---- 双树 + 行动冷却（S10）：研究/国策进度按引擎时钟 sec 持久化，恢复后续走剩余时长 ----
+                'trees': {str(sp): {'techs_done': list(st['techs_done']),
+                                    'tech_prog': dict(st['tech_prog']) if st.get('tech_prog') else None,
+                                    'focus_done': list(st['focus_done']),
+                                    'focus_prog': dict(st['focus_prog']) if st.get('focus_prog') else None,
+                                    'dip_free': int(st.get('dip_free', 0))}
+                          for sp, st in self.tree.items()},
+                'col_cd': {str(k): float(v) for k, v in self.col_cd.items()},
+                'war_cd': {str(k): float(v) for k, v in self.war_cd.items()},
+                'dip_cd': {str(k): float(v) for k, v in self.dip_cd.items()},
             }
 
     @classmethod
@@ -1079,19 +1380,31 @@ class MapGame:
         g.armlimits = {tuple(sorted((str(a), str(b)))): int(cap)
                        for ab, cap in snap.get('armlimits', [])
                        for a, b in [ab]}
+        # ---- 双树 + 行动冷却（S10）：旧快照无 v/trees 字段 → 全员空树（已完成科技/国策不追溯），不崩 ----
+        g.tree = {str(sp): {'techs_done': list(st.get('techs_done', [])),
+                            'tech_prog': dict(st['tech_prog']) if st.get('tech_prog') else None,
+                            'focus_done': list(st.get('focus_done', [])),
+                            'focus_prog': dict(st['focus_prog']) if st.get('focus_prog') else None,
+                            'dip_free': int(st.get('dip_free', 0))}
+                  for sp, st in snap.get('trees', {}).items()}
+        g.col_cd = {str(k): float(v) for k, v in snap.get('col_cd', {}).items()}
+        g.war_cd = {str(k): float(v) for k, v in snap.get('war_cd', {}).items()}
+        g.dip_cd = {str(k): float(v) for k, v in snap.get('dip_cd', {}).items()}
         return g
 
     # ---------- 行军 / 海战辅助 ----------
     def _speed_at(self, a):
-        """军队当前位置的行军速度（按所在段 land/sea；P3：出发地高速公路全军加速）"""
+        """军队当前位置的行军速度（按所在段 land/sea；P3：出发地高速公路全军加速；
+        S10：后勤体系 +20% / 闪电战 +25% 全军行军速度修正）"""
         legs = a.get('legs') or []
         cum = 0.0
+        march = 1.0 + self._fx(a['pid'], 'march')
         for leg in legs:
             cum += leg['km']
             if a['pos_km'] < cum:
                 spd = SPEED_SEA if leg['mode'] == 'sea' else SPEED_LAND
-                return spd * a.get('spd_mult', 1.0)   # 旧快照军队无 spd_mult 字段按 1 处理
-        return SPEED_LAND * a.get('spd_mult', 1.0)
+                return spd * a.get('spd_mult', 1.0) * march   # 旧快照军队无 spd_mult 字段按 1 处理
+        return SPEED_LAND * a.get('spd_mult', 1.0) * march
 
     def _on_sea(self, a):
         """军队当前是否在海段"""
@@ -1228,7 +1541,10 @@ class MapGame:
         mil = 0
         if r['troops'] <= 0:
             # 民兵（P3）：人口 × 基础比例 × 该地修正（兵营扩编/黑市治安恶化） × 恢复进度（战后耗尽需恢复）
-            ratio = MILITIA_PCT * self._region_militia_mult(r) * self._militia_avail(r)
+            # S10：守方玩家科技/国策民兵加成（工事学 +3% / 总动员 +4% / 爱国主义 +2%，加法叠加）
+            garrison = r['garrison']
+            ratio = (MILITIA_PCT + self._fx(garrison, 'militia_add')) \
+                * self._region_militia_mult(r) * self._militia_avail(r)
             mil = int(r['pop'] * ratio)
             if mil > 0:
                 r['mil_cool'] = MILITIA_RECOVER_SECS   # 民兵参战后耗尽，重新进入恢复期
@@ -1254,7 +1570,9 @@ class MapGame:
         b = self.battles[i]
         dfn = self.players.get(b['def_pid'])
         r = self.regions.get(i, {})
+        # 守方防御加成：堡垒（P1/P3）+ 玩家国策防御加成（S10：国家英雄防守 +5%）
         def_bonus = FORT_DEF_BONUS[r['b'].get('fort', 0) - 1] if r.get('b', {}).get('fort') else 0.0
+        def_bonus += self._fx(b['def_pid'], 'def')
         # 兵工厂（P3）：守方驻军享战场所在地的攻击加成；攻方用出兵地随军携带的加成（旧快照军队无字段按 0）
         ars_lvl = r.get('b', {}).get('arsenal', 0)
         ars_b = ARSENAL_ATK_BONUS[ars_lvl - 1] if ars_lvl else 0.0
@@ -1263,7 +1581,10 @@ class MapGame:
         atk_pow = 0.0
         for pid, a in b['atk'].items():
             p = self.players.get(pid)
-            atk_pow += a['troops'] * (1 + (self._combat_bonus(pid) if p else 0) + a.get('atk_b', 0))
+            # 联盟精神（S10 国策）：与盟友共同作战（盟友亦与守方交战）时自己攻击 +10%
+            ally_b = self._fx(pid, 'ally_atk') if self._fighting_with_ally(pid, b['def_pid']) else 0.0
+            atk_pow += a['troops'] * (1 + (self._combat_bonus(pid) if p else 0)
+                                      + ally_b + a.get('atk_b', 0))
         def_pow = b['def_troops'] * (1 + (self._combat_bonus(b['def_pid']) if dfn else 0) + ars_b)
         b['def_troops'] = max(0.0, b['def_troops'] - max(atk_pow, atk_t0_total) * BATTLE_K / (1 + def_bonus) * dt)
         for a in b['atk'].values():
@@ -1609,7 +1930,8 @@ class MapGame:
 
     def _sanction_pct(self, pid):
         """联合制裁效果与成员总出资挂钩（平衡修复：原固定 15%/成员，1 元/秒即可白嫖削减）：
-        目标收入削减% = 全体成员每秒总出资 ÷ 目标每秒收入，封顶 50%——烧钱比 1:1，伤敌一千自损八百"""
+        目标收入削减% = 全体成员每秒总出资 ÷ 目标每秒收入，封顶 50%——烧钱比 1:1，伤敌一千自损八百。
+        制裁韧性（S10 国策）：受制裁方收入损失 ×0.5（同样的出资买到减半效果）"""
         sp = str(pid)
         rate = 0.0
         for s in self.sanctions.values():
@@ -1617,10 +1939,11 @@ class MapGame:
                 rate += sum(s['members'].values())
         if rate <= 0:
             return 0.0
+        pct = SANCTION_PCT_CAP
         income = self._player_income_rate(pid)
-        if income <= 0:
-            return SANCTION_PCT_CAP
-        return min(rate / income, SANCTION_PCT_CAP)
+        if income > 0:
+            pct = min(rate / income, SANCTION_PCT_CAP)
+        return pct * (1.0 - self._fx(pid, 'sanction_resist'))
 
     def sanction_leave(self, pid, sid):
         """制裁成员单方退出（目标亦可被动等待瓦解）"""
@@ -1657,6 +1980,15 @@ class MapGame:
             q = self.players.get(to_pid)
             if not q or not q.alive:
                 return False, '对方不存在或已出局'
+            # 外交提案冷却（S10 新机制，国策「万国公报/大国地位」的修正对象）：
+            # 冷却期内可消耗树状态 dip_free（免冷却次数）强制发起；计入所有提案类型（现实语义：外交照会需走流程）
+            until = self.dip_cd.get(str(pid), 0)
+            if self.sec < until:
+                st = self._tstate(pid)
+                if st['dip_free'] > 0:
+                    st['dip_free'] -= 1   # 消耗一次免冷却（万国公报 +1 / 大国地位再 +1）
+                else:
+                    return False, '外交行动冷却中（剩 %d 秒）' % int(until - self.sec)
             TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
                      'ultimatum', 'lease', 'loan', 'intel', 'defpact', 'merc', 'sanction',
                      'econunion', 'techshare', 'dmz', 'basing', 'guarantee',
@@ -1863,6 +2195,8 @@ class MapGame:
                 prop['deadline'] = self.sec + prop['term']   # 游戏秒（暂停冻结，防暂停逃通牒）
             self.next_prop_id += 1
             self.proposals[prop['id']] = prop
+            # 提案发起成功 → 进入外交冷却（免冷却消耗不刷新冷却，本秒内可继续用余下次数）
+            self.dip_cd[str(pid)] = self.sec + DIP_CD_SECS
             return True, prop
 
     def dip_respond(self, pid, prop_id, accept):
@@ -2444,6 +2778,11 @@ class MapGame:
                 return False, '不能对自己宣战'
             if not q or not q.alive:
                 return False, '对方不存在或已出局'
+            # 宣战冷却（S10 新机制，国策「枪炮外交」的修正对象）：基础 120 秒，×(1+war_cd_mult)
+            # 注：通牒超时/债务违约的自动宣战同走本入口，同样受冷却约束并刷新冷却
+            until = self.war_cd.get(str(pid), 0)
+            if self.sec < until:
+                return False, '宣战冷却中（剩 %d 秒）' % int(until - self.sec)
             pair = self._tpair(pid, target)
             broken = []
             auto_join = []
@@ -2474,6 +2813,8 @@ class MapGame:
                     self.guarantees.discard(g)
                     self.secret_treaties.discard(('guarantee', pair))
             self.wars.add(pair)
+            # 宣战成功 → 进入冷却（枪炮外交 ×0.5；自动宣战同样刷新，防通牒连发绕过）
+            self.war_cd[str(pid)] = self.sec + WAR_CD_SECS * (1.0 + self._fx(pid, 'war_cd_mult'))
             # 安全保证（规则 19.2）：被保证方遭宣战 → 保证方自动对其宣战参战（防御性）
             for g in list(self.guarantees):
                 if g[1] == str(target) and g[0] != str(pid) \
@@ -2789,10 +3130,15 @@ class MapGame:
                        'picked': p.picked if p else None},
                 'peace_left': self._peace_left(),
                 'colors': {q.pid: q.color for q in self.players.values()},
-                'colonize_price': LAB_COLONIZE_PRICE[self._lab_level(pid)],
+                'colonize_price': self._colonize_rate(pid),
                 'mine': mine,
                 'armies': self._armies_view(pid),
                 'battles': self._battles_view(pid),
+                # ---- 双树（S10）：树状态 + 解锁条件 + 引擎时钟（前端本地估算倒计时剩余） ----
+                'sec': self.sec,
+                'lab_lvl': self._lab_level(pid),
+                'has_admin': self._has_admin(pid),
+                'tree': self._trees_view(pid),
             }
 
     def world_snapshot(self, pid):
@@ -2864,6 +3210,9 @@ class MapGame:
                 'paused': self.paused,
                 'winner': self.winner,
                 'peace_left': self._peace_left(),
+                # 双树（S10）：引擎时钟 + 本人树状态（观战者为 None）；研究/国策完成经 dirty_players 随本帧广播
+                'sec': self.sec,
+                'my_tree': self._trees_view(viewer_pid),
             }
 
     def _armies_view(self, pid=None):

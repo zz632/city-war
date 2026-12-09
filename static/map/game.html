@@ -143,11 +143,11 @@ background:var(--surface);color:var(--text);border-radius:var(--radius-lg);paddi
 #dmModal .card button.ghost,#grpModal .card button.ghost{background:var(--surface-active);color:var(--text)}
 #dmModal .card button.ghost:not(:disabled):hover,#grpModal .card button.ghost:not(:disabled):hover{background:var(--fill-quaternary)}
 #dmModal .card #chatSend{padding:0 14px;margin:0}
-/* ---- 外交弹窗（iOS 页面式 Sheet，Apple HIG） ---- */
-#dipSheet{position:fixed;inset:0;z-index:45;display:none;background:var(--material-overlay);
+/* ---- 弹窗 Sheet（iOS 页面式，Apple HIG）：外交 #dipSheet / 科技 #techSheet / 国策 #focusSheet 复用同一范式 ---- */
+#dipSheet,#techSheet,#focusSheet{position:fixed;inset:0;z-index:45;display:none;background:var(--material-overlay);
 -webkit-backdrop-filter:var(--material-blur-soft);backdrop-filter:var(--material-blur-soft)}
-#dipSheet.open{display:block}
-#dipSheet .sheet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+#dipSheet.open,#techSheet.open,#focusSheet.open{display:block}
+#dipSheet .sheet,#techSheet .sheet,#focusSheet .sheet{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
 width:min(560px,94vw);max-height:min(86vh,720px);display:flex;flex-direction:column;
 background:var(--surface);border-radius:var(--radius-lg);box-shadow:var(--shadow-xl);overflow:hidden;
 animation:sheetIn var(--spring)}
@@ -165,7 +165,7 @@ font-size:13px;font-weight:600;color:var(--text-secondary);cursor:pointer;font-f
 transition:all var(--transition-fast);position:relative}
 .segBtn.sel{background:var(--surface);color:var(--text);box-shadow:var(--shadow-sm)}
 .segBtn .segBadge{display:inline-block;min-width:16px;padding:0 4px;border-radius:8px;background:var(--red);color:#fff;font-size:11px;margin-left:4px}
-#dipSheetBody{flex:1;overflow-y:auto;padding:10px 16px 16px;font-size:13px;color:var(--text)}
+#dipSheetBody,#techSheetBody,#focusSheetBody{flex:1;overflow-y:auto;padding:10px 16px 16px;font-size:13px;color:var(--text)}
 /* 分组列表（iOS inset grouped） */
 .dipGroup{border:1px solid var(--border);border-radius:var(--radius);margin:8px 0;overflow:hidden;background:var(--surface)}
 .dipGroup .sec{font-size:11px;color:var(--text-tertiary);font-weight:700;letter-spacing:.3px;padding:9px 12px 3px}
@@ -173,8 +173,23 @@ transition:all var(--transition-fast);position:relative}
 .dipRow:last-child{border-bottom:none}
 .dipRow .dim{width:100%;font-size:12px;color:var(--text-secondary);line-height:1.45}
 .dipRow .name{font-weight:600}
+/* 双树节点行状态（S10）：完成/进行中/可开始/未解锁 + 进度条 */
+.dipRow.done{opacity:.62}
+.dipRow.locked{opacity:.55}
+.tst{font-size:12px;white-space:nowrap}
+.tst.ok{color:var(--green)}
+.tst.run{color:var(--primary)}
+.tst.lock{color:var(--text-tertiary)}
+.tprog{width:100%;height:4px;border-radius:2px;background:var(--fill-quaternary);overflow:hidden}
+.tprog>div{height:100%;border-radius:2px;background:var(--primary);transition:width .5s linear}
+.trowBtn{font-family:inherit;font-size:12px;padding:4px 12px;margin-left:auto;cursor:pointer;border:none;
+border-radius:var(--radius-sm);background:var(--primary);color:#fff;transition:background var(--transition-fast)}
+.trowBtn:not(:disabled):hover{background:var(--primary-hover)}
+.trowBtn:disabled{background:var(--fill-quaternary);color:var(--text-tertiary);cursor:default}
+.treetop{border:1px solid var(--border);border-radius:var(--radius);padding:8px 12px;margin:8px 0;
+font-size:12.5px;color:var(--text-secondary);background:var(--primary-bg)}
 @media (max-width:640px){
-  #dipSheet .sheet{width:100vw;max-height:100vh;height:100%;left:0;top:0;transform:none;border-radius:0;animation:none}
+  #dipSheet .sheet,#techSheet .sheet,#focusSheet .sheet{width:100vw;max-height:100vh;height:100%;left:0;top:0;transform:none;border-radius:0;animation:none}
 }
 /* ---- 提示气泡 ---- */
 #toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);display:none;z-index:30;
@@ -244,6 +259,28 @@ background:var(--surface);color:var(--text);border-radius:var(--radius-lg);paddi
       </div>
     </div>
     <div id="dipSheetBody"></div>
+  </div>
+</div>
+<!-- 科技树弹窗（iOS Sheet，范式同外交弹窗；研究院解锁，钱+时间，同时只能研究一项） -->
+<div id="techSheet" onclick="if(event.target===this)closeTreeSheet('techSheet')">
+  <div class="sheet">
+    <div class="sheetHead">
+      <button class="sheetClose" onclick="closeTreeSheet('techSheet')" aria-label="关闭">✕</button>
+      <span class="sheetTitle">🔬 科技树</span>
+      <span class="sheetSub" id="techSheetSub"></span>
+    </div>
+    <div id="techSheetBody"></div>
+  </div>
+</div>
+<!-- 国策树弹窗（iOS Sheet；行政院解锁，固定时长倒计时，同时只能推进一个） -->
+<div id="focusSheet" onclick="if(event.target===this)closeTreeSheet('focusSheet')">
+  <div class="sheet">
+    <div class="sheetHead">
+      <button class="sheetClose" onclick="closeTreeSheet('focusSheet')" aria-label="关闭">✕</button>
+      <span class="sheetTitle">📜 国策树</span>
+      <span class="sheetSub" id="focusSheetSub"></span>
+    </div>
+    <div id="focusSheetBody"></div>
   </div>
 </div>
 <div id="colorModal">
@@ -386,6 +423,9 @@ socket.on("mm_state",d=>{
     PAUSED=!!d.my.paused;
     if(d.my.peace_left!==undefined)PEACE_UNTIL=Date.now()+d.my.peace_left*1000;
     if(d.my.me)MY_PICK=d.my.me.picked;
+    // 双树（S10）：引擎时钟同步 + 本人树状态（完成时 toast）
+    if(d.my.sec!==undefined){SERV_SEC=d.my.sec;SERV_SEC_TS=Date.now()}
+    if(d.my.tree)applyMyTree(d.my.tree);
   }
   if(d.picks)applyPicks(d.picks);
   renderPeace();
@@ -411,10 +451,14 @@ socket.on("mm_delta",d=>{
   if(d.phase)PHASE=d.phase;
   if(d.paused!==undefined)PAUSED=!!d.paused;
   if(d.peace_left!==undefined)PEACE_UNTIL=Date.now()+d.peace_left*1000;
+  // 双树（S10）：时钟/树状态增量同步（研究/国策完成随 dirty_players 到达）
+  if(d.sec!==undefined){SERV_SEC=d.sec;SERV_SEC_TS=Date.now()}
+  if(d.my_tree)applyMyTree(d.my_tree);
   renderPeace();
   if(d.paused)showBanner("⏸ 游戏已暂停（全员投票）");
   if(d.phase==="finished")showBanner(d.winner?("游戏结束 · 胜者："+((PLAYERS[d.winner]||{}).name||"?")):"游戏结束");
   renderIsland();refreshTip();renderPanel();schedule();
+  renderTechSheet();renderFocusSheet();
 });
 socket.on("mm_phase",d=>{
   PHASE=d.phase;
@@ -548,9 +592,14 @@ function renderIsland(){
   }else if(PHASE==="playing"||PHASE==="finished"){
     h+='<div class="statgrid">'
       +'<span>资金 <b>'+fmt(st.money)+'</b></span><span>人口 <b>'+fmt(st.pop)+'</b></span>'
-      +'<span>军队 <b>'+fmt(st.army)+'</b></span><span>地块 <b>'+st.land+'</b></span></div>';
+      +'<span>军队 <b>'+fmt(st.army)+'</b></span><span>地块 <b>'+st.land+'</b></span>'
+      // 双树加成汇总（S10）：已完成科技/国策节点数
+      +'<span>科技加成 <b>'+MY_TREE.techs_done.length+'</b></span><span>国策加成 <b>'+MY_TREE.focus_done.length+'</b></span></div>';
     if(PHASE==="playing"){
-      h+='<div style="margin-top:6px"><button class="ghost" onclick="votePause()">'+(PAUSED?"▶ 投票恢复游戏":"⏸ 投票暂停")+'</button></div>';
+      // 双树入口（S10）：🔬科技树（研究院解锁）/ 📜国策树（行政院解锁）
+      h+='<div style="margin-top:6px"><button class="ghost" onclick="openTreeSheet(\'tech\')">🔬 科研</button>'
+        +'<button class="ghost" onclick="openTreeSheet(\'focus\')">📜 国策</button>'
+        +'<button class="ghost" onclick="votePause()">'+(PAUSED?"▶ 恢复":"⏸ 暂停")+'</button></div>';
     }
     h+='<h4>玩家</h4>';
     for(const pid in PLAYERS){
@@ -1365,7 +1414,7 @@ function hideBanner(){document.getElementById("banner").style.display="none"}
 // ---------- 建筑表（与引擎一致） ----------
 // cat 分类：eco 经济贸易 / mil 军事国防 / civ 民生科教 / inf 基础设施
 // real：现实语义一句话（这个数在现实中指什么）；fx：各等级效果明细（含负面效果，P3）
-const BCAT={eco:"经济贸易",mil:"军事国防",civ:"民生科教",inf:"基础设施"};
+const BCAT={eco:"经济贸易",mil:"军事国防",civ:"民生科教",pol:"市政政治",inf:"基础设施"};
 const BLD={
   fort:{name:"堡垒",icon:"🏰",cat:"mil",cost:[3000,16000,20000],time:[60,90,120],max:3,fx:["+50%防御","+100%防御","+200%防御"],real:"国防工事与要塞体系：威慑侵略、降低守军战争损耗"},
   tower:{name:"瞭望塔",icon:"🗼",cat:"mil",cost:[3000,7000,15000],time:[30,60,90],max:3,fx:["视野2·+50%防御","视野3","视野4"],real:"侦察预警体系：情报视野决定战略主动权"},
@@ -1373,7 +1422,9 @@ const BLD={
   factory:{name:"工厂",icon:"🏭",cat:"eco",cost:[3000,7500,20000],time:[60,90,120],max:3,fx:["人均+0.1（×2）","人均+0.2（×3）","人均+0.4（×5）"],real:"制造业提升人均产出：工业化是税收主力"},
   port:{name:"港口",icon:"🚢",cat:"inf",cost:[5000],time:[0],max:1,fx:["解锁出航"],real:"海运枢纽：跨海投送兵力与贸易"},
   camp:{name:"营地",icon:"⛺",cat:"mil",cost:[7500],time:[0],max:1,fx:["兵耗减半"],real:"驻军营房降低后勤开支"},
-  lab:{name:"研究院",icon:"🔬",cat:"civ",cost:[20000,30000,50000],time:[90,120,150],max:3,fx:["殖民0.8·战+25%·收+25%","殖民0.4","战+50%·收+50%"],real:"科研进步：降低扩张成本、增强战斗力与生产率"},
+  lab:{name:"研究院",icon:"🔬",cat:"civ",cost:[20000,30000,50000],time:[90,120,150],max:3,
+    fx:["解锁科技树·研究速度×1","研究速度×1.5","研究速度×2"],
+    real:"科研统筹机构：解锁科技树；等级越高研究越快（原殖民价/收入/战斗被动已移入科技树）"},
   club:{name:"夜总会",icon:"🍸",cat:"eco",cost:[4000,9000,18000],time:[60,90,120],max:3,
     fx:["收入×2.5·该地人口增速-15%","收入×4·该地人口增速-25%","收入×6.5·该地人口增速-35%"],
     real:"娱乐业拉动消费与税收，但夜生活降低劳动参与率与生育率"},
@@ -1393,12 +1444,141 @@ const BLD={
     fx:["出发行军+25%","出发行军+50%"],
     real:"交通网络降低运输成本：兵力与物资投送更快"},
   univ:{name:"大学",icon:"🎓",cat:"civ",cost:[18000,32000],time:[120,160],max:2,
-    fx:["该地研究院等级+1（含无研究院时全局科技+6%）","该地研究院等级+2（封顶3，无研究院时全局科技+12%）"],
-    real:"高等教育放大科研机构成果；无研究院时仅小幅提升科技"},
+    fx:["研究速度等效研究院等级+1（无研究院时全局科技+6%）","研究速度等效+2（封顶L3；无研究院时全局科技+12%）"],
+    real:"高等教育放大科研机构效率（研究更快）；无研究院时仅小幅提升科技"},
+  administration:{name:"行政院",icon:"🏛️",cat:"pol",cost:[20000],time:[90],max:1,
+    fx:["解锁国策树（每国限建1座·不可升级）"],
+    real:"官僚体系统筹国策推进：国家意志的执行中枢"},
   hospital:{name:"医院",icon:"🏥",cat:"civ",cost:[4000,8000,14000],time:[60,90,120],max:3,
     fx:["+600人/分·民兵恢复×1.5·收入-3%","+1000人/分·民兵恢复×2·收入-6%","+1600人/分·民兵恢复×3·收入-10%"],
     real:"医疗降低死亡率、加快民防恢复，公共支出拖累收入"},
 };
+
+// ---------- 科技树 / 国策树（HoI4 风格双树，S10；节点与效果须与引擎 TECH_TREE/FOCUS_TREE 一致） ----------
+// 科技：研究院解锁，钱+时间，同时只能研究一项；耗时 = 基础时长 ÷ 研究速度倍率（研究院 L1×1/L2×1.5/L3×2）
+// 国策：行政院解锁，固定时长倒计时，同时只能推进一个，沿树逐个解锁
+const TECH_BR={eco:"💰 经济",mil:"⚔️ 军事",col:"🧭 殖民"};
+const FOCUS_BR={pol:"🏛️ 政治",exp:"🚩 扩张",dip:"🤝 外交"};
+const TECHS=[
+  {id:"tax_reform",  name:"税制改革",  icon:"💰",br:"eco",req:[],            cost:8000, t:120,eff:"收入 +10%",real:"现代税收体系：扩大税基、提升财政汲取能力"},
+  {id:"fiscal",      name:"财政体系",  icon:"🏦",br:"eco",req:["tax_reform"],cost:12000,t:150,eff:"收入 +15%",real:"预算与国库制度：财政管理规范化"},
+  {id:"central_bank",name:"中央银行",  icon:"🏛",br:"eco",req:["fiscal"],    cost:18000,t:180,eff:"收入 +20%",real:"货币发行与宏观调控中枢"},
+  {id:"comcode",     name:"商业法典",  icon:"📜",br:"eco",req:["fiscal"],    cost:14000,t:150,eff:"征兵成本 -20%",real:"统一商法降低招募与动员的交易成本"},
+  {id:"patent",      name:"专利制度",  icon:"💡",br:"eco",req:["central_bank"],cost:20000,t:180,eff:"工厂效果 +25%",real:"产权激励创新，放大工厂生产效率"},
+  {id:"army_reform", name:"军制改革",  icon:"⚔️",br:"mil",req:[],            cost:8000, t:120,eff:"攻击 +8%",real:"近代军制：操典与编制标准化"},
+  {id:"logistics",   name:"后勤体系",  icon:"🚚",br:"mil",req:["army_reform"],cost:12000,t:150,eff:"行军速度 +20%",real:"补给线与运输动员体系"},
+  {id:"elite",       name:"精锐训练",  icon:"🎯",br:"mil",req:["logistics"], cost:18000,t:180,eff:"攻击 +15%",real:"职业化军官团与精兵训练"},
+  {id:"fortification",name:"工事学",   icon:"🧱",br:"mil",req:["logistics"], cost:14000,t:150,eff:"民兵比例 +3%",real:"国民工事训练：全民防务素养提升民兵战力"},
+  {id:"genstaff",    name:"总参谋部",  icon:"🗺️",br:"mil",req:["elite","fortification"],cost:24000,t:200,eff:"攻击 +20%",real:"统一参谋本部：诸军兵种联合作战指挥"},
+  {id:"navigation",  name:"领航术",    icon:"🧭",br:"col",req:[],            cost:8000, t:120,eff:"殖民价 -15%",real:"远洋航海技术降低海外扩张成本"},
+  {id:"governor",    name:"殖民总督府",icon:"🎪",br:"col",req:["navigation"],cost:14000,t:150,eff:"殖民价 -20%",real:"殖民地行政体系：统治成本摊薄"},
+  {id:"immigration", name:"移民政策",  icon:"🛳️",br:"col",req:["governor"],  cost:18000,t:180,eff:"人口增速 +25%",real:"鼓励移民垦殖，人口快速增长"},
+  {id:"overseas",    name:"海外领",    icon:"🌍",br:"col",req:["governor"],  cost:18000,t:180,eff:"殖民速度 +50%",real:"海外领地体系：扩张速度大幅提升"},
+  {id:"charter",     name:"帝国宪章",  icon:"👑",br:"col",req:["immigration","overseas"],cost:26000,t:200,eff:"殖民价 -10% · 收入 +5%",real:"帝国法统整合本土与海外领：扩张与财政双赢"},
+];
+const FOCUSES=[
+  {id:"war_economy", name:"战时经济",  icon:"🏭",br:"pol",req:[],             cost:6000, t:180,eff:"收入 +15% · 人口增速 -10%",real:"经济转入战时轨道：产出提升但民生受压"},
+  {id:"mobilization",name:"总动员",    icon:"📢",br:"pol",req:["war_economy"],cost:10000,t:240,eff:"民兵比例 +4%",real:"全国总动员令：民兵比例扩大"},
+  {id:"nat_hero",    name:"国家英雄",  icon:"🏅",br:"pol",req:["mobilization"],cost:14000,t:300,eff:"攻击 +5% · 防守 +5%",real:"塑造战争英雄符号，全军士气攻防兼备"},
+  {id:"patriotism",  name:"爱国主义",  icon:"🎖️",br:"pol",req:["nat_hero"],   cost:18000,t:360,eff:"民兵 +2% · 攻击 +3%",real:"国家认同凝聚民兵并鼓舞攻击"},
+  {id:"fleet_plan",  name:"舰队规划",  icon:"⚓",br:"exp",req:[],             cost:6000, t:180,eff:"殖民速度 +40%",real:"海军造舰计划支撑快速海外扩张"},
+  {id:"gunboat",     name:"枪炮外交",  icon:"🔫",br:"exp",req:["fleet_plan"], cost:10000,t:240,eff:"宣战冷却 -50%",real:"炮舰政策：以武力为后盾，宣战更无顾忌"},
+  {id:"blitz",       name:"闪电战",    icon:"⚡",br:"exp",req:["gunboat"],    cost:14000,t:300,eff:"行军速度 +25%",real:"装甲集群突袭学说：行军速度大幅提升"},
+  {id:"imperialism", name:"帝国主义",  icon:"🗡️",br:"exp",req:["blitz"],      cost:18000,t:360,eff:"殖民价 -25%",real:"帝国扩张政策：殖民成本大幅下降"},
+  {id:"ally_spirit", name:"联盟精神",  icon:"🤝",br:"dip",req:[],             cost:6000, t:180,eff:"同盟战争时自己攻击 +10%",real:"盟军协同作战条令：与盟友并肩作战时攻击提升"},
+  {id:"gazette",     name:"万国公报",  icon:"📰",br:"dip",req:["ally_spirit"],cost:10000,t:240,eff:"外交免冷却次数 +1",real:"国际舆论平台：外交行动免冷却次数 +1"},
+  {id:"sanction_res",name:"制裁韧性",  icon:"🛡️",br:"dip",req:["gazette"],    cost:14000,t:300,eff:"受联合制裁收入损失 -50%",real:"反制裁经济韧性：受联合制裁时收入损失减半"},
+  {id:"great_power", name:"大国地位",  icon:"🌐",br:"dip",req:["sanction_res"],cost:18000,t:360,eff:"外交免冷却次数再 +1",real:"公认大国话语权：外交免冷却次数再 +1"},
+];
+// 本人树状态（服务端 mm_state.tree / mm_delta.my_tree 推送）；引擎时钟同步用于本地估算倒计时剩余
+let MY_TREE={techs_done:[],tech_prog:null,focus_done:[],focus_prog:null,dip_free:0};
+let SERV_SEC=0,SERV_SEC_TS=0;
+function applyMyTree(t){
+  if(!t)return;
+  const tB=MY_TREE.techs_done.length,fB=MY_TREE.focus_done.length;
+  MY_TREE=t;
+  if(t.techs_done.length>tB){const n=TECHS.find(x=>x.id===t.techs_done[t.techs_done.length-1]);toast("🔬 科技完成："+(n?n.name:"?")+"（效果已生效）")}
+  if(t.focus_done.length>fB){const n=FOCUSES.find(x=>x.id===t.focus_done[t.focus_done.length-1]);toast("📜 国策完成："+(n?n.name:"?")+"（永久生效）")}
+}
+function treeServerSec(){return SERV_SEC+Math.max(0,(Date.now()-SERV_SEC_TS)/1000)}
+function treeRemain(prog){return Math.max(0,Math.ceil((prog.end_at||0)-treeServerSec()))}
+function fmtDur(s){s=Math.max(0,Math.round(s));const m=Math.floor(s/60);return m?m+"分"+(s%60?s%60+"秒":""):s+"秒"}
+function openTreeSheet(kind){
+  document.getElementById(kind==="tech"?"techSheet":"focusSheet").classList.add("open");
+  if(kind==="tech")renderTechSheet();else renderFocusSheet();
+}
+function closeTreeSheet(id){document.getElementById(id).classList.remove("open")}
+function startTech(id){act("start_research",{id})}
+function startFocus(id){act("start_focus",{id})}
+// 节点行四态：✅已完成 / 🔄进行中(进度条+剩余) / ▶️可开始(按钮) / 🔒未解锁(前置名)
+function treeNodeHTML(n,doneIds,prog,blockMsg,money){
+  const done=doneIds.includes(n.id);
+  if(done)return '<div class="dipRow done"><span>'+n.icon+'</span><span class="name">'+n.name+'</span>'
+    +'<span class="tst ok">✅ 已完成</span><div class="dim">'+n.eff+'</div><div class="dim">现实：'+n.real+'</div></div>';
+  const meta=TECHS.includes(n)?TECHS:FOCUSES;
+  const durTxt=' · '+fmtDur(n.t)+(meta===TECHS?'(基础)':'');
+  const missing=(n.req||[]).filter(r=>!doneIds.includes(r)).map(r=>(meta.find(x=>x.id===r)||{}).name||r);
+  if(prog&&prog.id===n.id){
+    const rem=treeRemain(prog),pct=Math.min(100,Math.round((1-rem/Math.max(prog.total||1,1))*100));
+    return '<div class="dipRow"><span>'+n.icon+'</span><span class="name">'+n.name+'</span>'
+      +'<span class="tst run">🔄 剩余 '+fmtDur(rem)+'</span>'
+      +'<div class="tprog"><div style="width:'+pct+'%"></div></div>'
+      +'<div class="dim">'+n.eff+' · '+fmt(n.cost)+'元</div></div>';
+  }
+  const costDur='<span class="tst">'+fmt(n.cost)+'元'+durTxt+'</span>';
+  if(missing.length)return '<div class="dipRow locked"><span>'+n.icon+'</span><span class="name">'+n.name+'</span>'
+    +'<span class="tst lock">🔒 前置：'+esc(missing.join("、"))+'</span>'+costDur
+    +'<div class="dim">'+n.eff+'</div><div class="dim">现实：'+n.real+'</div></div>';
+  const poor=money<n.cost;
+  return '<div class="dipRow"><span>'+n.icon+'</span><span class="name">'+n.name+'</span>'+costDur
+    +(poor||blockMsg?'<span class="tst lock">'+esc(blockMsg||"资金不足")+'</span>'
+      :'<button class="trowBtn" onclick="'+(meta===TECHS?"startTech":"startFocus")+'(\''+n.id+'\')">开始</button>')
+    +'<div class="dim">'+n.eff+'</div><div class="dim">现实：'+n.real+'</div></div>';
+}
+function treeBodyHTML(nodes,BRs,doneIds,prog,blockMsg,money){
+  let h="";
+  for(const br in BRs){
+    const ks=nodes.filter(n=>n.br===br);
+    if(!ks.length)continue;
+    h+='<div class="dipGroup"><div class="sec">'+BRs[br]+'</div>';
+    for(const n of ks)h+=treeNodeHTML(n,doneIds,prog,blockMsg,money);
+    h+='</div>';
+  }
+  return h;
+}
+function renderTechSheet(){
+  const sheet=document.getElementById("techSheet");
+  if(!sheet.classList.contains("open"))return;
+  const lvl=(MY&&MY.lab_lvl)||0,spd=[0,1,1.5,2][Math.min(lvl,3)];
+  const money=MY&&MY.me?MY.me.money:0;
+  let h="";
+  if(lvl<=0){
+    h+='<div class="treetop">🔬 尚未建造研究院——科技树未解锁。<br>请在任意己方地块的「建造」面板修建研究院（20000 元 · 90 秒）。研究院等级越高研究越快：Lv1 ×1 / Lv2 ×1.5 / Lv3 ×2（大学可放大）。</div>';
+  }else{
+    h+='<div class="treetop">研究院 Lv'+lvl+' · 研究速度 ×'+spd+'（耗时 = 基础时长 ÷ 速度）· 同时只能研究一项</div>';
+  }
+  h+=treeBodyHTML(TECHS,TECH_BR,MY_TREE.techs_done,MY_TREE.tech_prog,
+    MY_TREE.tech_prog?"研究进行中（同时只能研究一项）":(lvl<=0?"需要研究院":null),money);
+  document.getElementById("techSheetSub").textContent="已研究 "+MY_TREE.techs_done.length+"/"+TECHS.length;
+  setHTMLIfChanged(document.getElementById("techSheetBody"),h);
+}
+function renderFocusSheet(){
+  const sheet=document.getElementById("focusSheet");
+  if(!sheet.classList.contains("open"))return;
+  const money=MY&&MY.me?MY.me.money:0,admin=MY&&MY.has_admin;
+  let h="";
+  if(!admin){
+    h+='<div class="treetop">🏛️ 尚未建造行政院——国策树未解锁。<br>请在任意己方地块的「建造」面板修建行政院（20000 元 · 90 秒，每国限一座）。官僚体系统筹国策推进（固定时长，无速度加成）。</div>';
+  }else{
+    h+='<div class="treetop">🏛️ 行政院已建成 · 国策固定时长推进 · 同时只能推进一个 · 外交免冷却次数：'+(MY_TREE.dip_free||0)+'</div>';
+  }
+  h+=treeBodyHTML(FOCUSES,FOCUS_BR,MY_TREE.focus_done,MY_TREE.focus_prog,
+    MY_TREE.focus_prog?"国策推进中（同时只能推进一个）":(admin?null:"需要行政院"),money);
+  document.getElementById("focusSheetSub").textContent="已达成 "+MY_TREE.focus_done.length+"/"+FOCUSES.length;
+  setHTMLIfChanged(document.getElementById("focusSheetBody"),h);
+}
+// Sheet 打开时每秒刷新进度条/剩余时间（未打开时 render* 直接返回）
+setInterval(()=>{renderTechSheet();renderFocusSheet()},1000);
 
 // ---------- 二进制数据（与 /map 渲染器一致） ----------
 let BOX,FR,ROFF,C,FR2,ROFF2,C2,FRr,ROFFr,Cr,nf=0;
