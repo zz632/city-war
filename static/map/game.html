@@ -1996,6 +1996,7 @@ function pumpSnap(){
   const j=snapJob;if(!j)return;
   if(idleT){ requestAnimationFrame(pumpSnap); return; }
   const t0=performance.now();
+  const BUDGET=BOOT_DONE?12:45; // 初始加载期加大帧预算：粗快照更快上屏（期间无交互，不牺牲操作手感）
   const sCtx=ctx,sOx=OX,sOy=oy,sSc=scale,sFRr=FRr,sROFFr=ROFFr,sCr=Cr;
   const sWF=aWF,sWR=aWROFF,sWC=aWC,sRF=aRF,sRC=aRC,sRW=aRW1;
   if(j.ph<3){ // 粗快照：粗略几何
@@ -2006,7 +2007,8 @@ function pumpSnap(){
     aWF=WF;aWROFF=WROFF;aWC=WC;aRF=RF;aRC=RC;aRW1=RW1;
   }
   try{
-    while(performance.now()-t0<12&&j.ph<6){
+    while(performance.now()-t0<BUDGET&&j.ph<6){
+      if(j.ph<3)hud.textContent="绘制地图 "+Math.min(99,Math.round((j.land+j.lake+j.river)/((nf+nl2+nriv2)||1)*100))+"%…";
       if(j.ph===0||j.ph===3){
         const to=Math.min(nf,j.land+(j.ph===0?800:600));
         paintLandChunk(ctx,j.land,to);j.land=to;
@@ -2022,7 +2024,7 @@ function pumpSnap(){
       }
       if(j.ph===3&&!j.coarseDone){ // 粗快照完成：立即上屏
         j.coarseDone=true;j.land=0;j.lake=0;j.river=0;
-        snap=j.c2;snapCoarse=true;schedule();break;
+        snap=j.c2;snapCoarse=true;BOOT_DONE=true;schedule();break;
       }
     }
   }catch(e){ console.error("快照构建失败",e); snapJob=null;
@@ -2840,12 +2842,12 @@ window.addEventListener("unhandledrejection",e=>{
     await buildGrid((d,t)=>{hud.textContent="建索引 "+Math.round(d/t*100)+"%…"});
     hud.textContent="读取地图缓存…";await yieldUI();
     const cached=await loadCachedSnap(); // 命中缓存快照则地图秒出，免分帧重绘
+    if(cached)BOOT_DONE=true;
     resize();
     if(!cached)startSnapBuild();
     const el=((performance.now()-T0)/1000).toFixed(1);
     hud.textContent="城池战争 · 地图模式 · 拖动平移 / 滚轮缩放 (加载 "+el+"s)";
     renderIsland();
-    BOOT_DONE=true;
     setTimeout(()=>{
       if(PHASE==="loading")showBanner("连接服务器中… 请检查网络或刷新重试");
     },4000);
