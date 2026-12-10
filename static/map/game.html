@@ -571,7 +571,11 @@ function renderIsland(){
     h+='<h4>玩家 ('+Object.keys(PLAYERS).length+')</h4>';
     for(const pid in PLAYERS){
       const p=PLAYERS[pid];
-      if(p.is_spectator)continue;
+      if(p.is_spectator){
+        h+='<div class="row" style="opacity:.6"><span class="dot" style="background:#777"></span>'+esc(p.name)
+          +(pid===MY_PID?"（你）":"")+'<span class="pid-tag">观战</span></div>';
+        continue;
+      }
       const col=pColor(pid)||"#777";
       let tag;
       if(pid===MY_PID){
@@ -605,10 +609,11 @@ function renderIsland(){
     for(const pid in PLAYERS){
       const p=PLAYERS[pid];
       const col=pColor(pid);
-      if(!col)continue;
+      const spec=p.is_spectator;
+      if(!col&&!spec)continue;
       const dead=p.alive===false;
-      h+='<div class="row"'+(dead?' style="opacity:.45"':'')+'><span class="dot" style="background:'+col+'"></span>'
-        +esc(p.name)+(pid===MY_PID?"（你）":"")+(dead?" · 已出局":"")
+      h+='<div class="row"'+(dead?' style="opacity:.45"':'')+'><span class="dot" style="background:'+(col||"#777")+'"></span>'
+        +esc(p.name)+(pid===MY_PID?"（你）":"")+(spec?'<span class="pid-tag">观战</span>':"")+(dead?" · 已出局":"")
         +(pid===HOST_ID?'<span class="pid-tag">房主</span>':'')+'</div>';
     }
     if(PHASE==="finished"&&SUMMARY){
