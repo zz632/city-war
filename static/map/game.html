@@ -2282,11 +2282,10 @@ function drawUnits(){
     ctx.fillStyle=_tcol;ctx.fillText(msg,cv.width/DPR/2,cv.height/DPR-34);
   }
 }
+let baseCoarse=false; // 当前帧底图实际精度（draw() 按真实渲染路径设置），覆盖层必须跟随，否则交互期精细位图底图+粗版覆盖层会错位
 function drawOverlay(){
-  const vw=cv.width/DPR,vh=cv.height/DPR;
-  // 涂色/选框与底图保持同一精度：交互期底图为粗略几何时覆盖层也用粗略，消除边界偏移
-  const zoomed=(vw/scale)<W*0.15||scale>1.25;
-  const ovCoarse=zoomed?!!idleT:snapCoarse;
+  // 涂色/选框与底图保持同一精度：精度由 draw() 按底图实际渲染路径（快照位图/缓存位图/几何重绘）写入 baseCoarse
+  const ovCoarse=baseCoarse;
   const sFR=ovCoarse?FR2:FR,sRO=ovCoarse?ROFF2:ROFF,sC=ovCoarse?C2:C;
   const savedOX=OX;
   for(const oxOff of copiesVisible()){
@@ -2360,6 +2359,7 @@ function draw(){
   const zoomed=(vw/scale)<W*0.15||scale>1.25;
   if(!zoomed){
     lastFS.scale=0;
+    baseCoarse=snapCoarse; // 快照位图底图：粗快照期间覆盖层也用粗版
     if(snap){
       const ws=W*scale,hs=H*scale;
       const k0=Math.floor((0-ox)/ws),k1=Math.floor((vw-ox)/ws);
@@ -2380,11 +2380,12 @@ function draw(){
       ||oy!==lastFS.oy||Math.abs(dx)>0.5;
     if(!viewChanged){
       // 视图未变（每秒增量广播触发的重绘）：直接复用上帧底图，仅覆盖层重绘，消除周期性卡顿
-      ctx.drawImage(lastFine,0,0,vw,vh);
+      ctx.drawImage(lastFine,0,0,vw,vh);baseCoarse=false;
     }else if(!fine&&lastFine&&lastFS.scale>0&&dx<=0.5&&dx+vw*f>=vw-0.5){
       // 交互期缩放/平移：按最近的世界副本贴上缓存底图（缓存覆盖不足时才全量重绘）
-      ctx.drawImage(lastFine,dx,oy-lastFS.oy*f,vw*f,vh*f);
+      ctx.drawImage(lastFine,dx,oy-lastFS.oy*f,vw*f,vh*f);baseCoarse=false;
     }else{
+      baseCoarse=!fine; // 几何重绘：交互期=粗版几何，覆盖层同步粗版避免边界错位
       FRr=fine?FR:FR2;ROFFr=fine?ROFF:ROFF2;Cr=fine?C:C2;
       const ws=W*scale;
       const k0=Math.floor((0-ox)/ws),k1=Math.floor((vw-ox)/ws);
