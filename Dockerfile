@@ -24,11 +24,8 @@ COPY templates/ templates/
 COPY start.sh .
 RUN chmod +x start.sh
 
-# 创建数据目录
+# 创建数据目录（Railway 不支持 VOLUME 指令；HF 的 /data 挂载由 Space 存储设置负责）
 RUN mkdir -p /app/data /data
-
-# 声明持久化卷（HF Spaces 会自动挂载 /data 为持久存储）
-VOLUME /data
 
 # Hugging Face Spaces 环境变量
 ENV ONLINE_MODE=1
