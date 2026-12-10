@@ -2358,16 +2358,8 @@ function draw(){
       const k0=Math.floor((0-ox)/ws),k1=Math.floor((vw-ox)/ws);
       for(let k=k0;k<=k1;k++)ctx.drawImage(snap,ox+k*ws,oy,ws,hs);
     }else{
-      FRr=FR2;ROFFr=ROFF2;Cr=C2;
-      const ws=W*scale;
-      const k0=Math.floor((0-ox)/ws),k1=Math.floor((vw-ox)/ws);
-      for(let k=k0;k<=k1;k++){
-        OX=ox+k*ws;
-        try{
-          drawLand(null,(0-OX)/scale-1e6,(vw-OX)/scale+1e6,(0-oy)/scale-1e6,(vh-oy)/scale+1e6);
-          drawWater(false,(0-OX)/scale-1e6,(vw-OX)/scale+1e6,(0-oy)/scale-1e6,(vh-oy)/scale+1e6);
-        }catch(e){}
-      }
+      // 无快照时不再同步画全图（老电脑上这个单帧会冻结主线程→RESULT_CODE_HUNG 崩溃），
+      // 直接走分帧建粗快照：几百毫秒内粗图上屏，期间画海面底色
       startSnapBuild();
     }
   }else{
