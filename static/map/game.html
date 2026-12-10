@@ -1802,9 +1802,11 @@ async function loadData(){
 // ---------- 空间索引 / 拾取 ----------
 const CS=2,GRD=new Map(),BIG=[];
 let EMPTY2=null;   // 粗版几何残缺的地块（缺失或简化时丢片，bbox 偏差>4px）：绘制时回退精版，避免缩小视图成海/缺岛
-function buildGrid(){
+async function buildGrid(onProgress){
   EMPTY2=new Set();
+  // 分块让出主线程：学校老电脑上同步跑全量会冻界面数秒（HUD 一直卡「建索引…」）
   for(let i=0;i<nf;i++){
+    if((i&127)===0){onProgress&&onProgress(i,nf*2);await yieldUI()}
     if(FR2[i+1]===FR2[i]){EMPTY2.add(i);continue}
     // 粗版整体 bbox 与精版 BOX 偏差>4px 说明简化时丢掉了成片岛屿，回退精版
     let x0=1e18,y0=1e18,x1=-1e18,y1=-1e18;
@@ -1820,6 +1822,7 @@ function buildGrid(){
        Math.abs(x1-BOX[i*4+2])>4||Math.abs(y1-BOX[i*4+3])>4)EMPTY2.add(i);
   }
   for(let i=0;i<nf;i++){
+    if((i&127)===0){onProgress&&onProgress(nf+i,nf*2);await yieldUI()}
     if(i===ATAI)continue;
     const a=BOX[i*4],b=BOX[i*4+1],e=BOX[i*4+2],d=BOX[i*4+3];
     const x0=Math.floor((a/W*360+180)/CS),x1=Math.floor((e/W*360+180)/CS);
@@ -1860,6 +1863,7 @@ function pick(lon,lat){
 }
 // ---------- 视图 ----------
 let scale=1,ox=0,oy=0,hovI=-1,pend=false,OX=0,hovOX=0;
+let BOOT_DONE=false; // 加载完成后才显示比例尺等装饰元素
 let lastFine=null,lastFS={scale:0,ox:0,oy:0};
 function fit(){
   scale=Math.min(cv.width/DPR/W,cv.height/DPR/H)*0.98;
@@ -2318,6 +2322,7 @@ function drawOverlay(){
   drawUnits();
 }
 function drawScale(vw,vh){
+  if(!BOOT_DONE)return; // 加载/分帧重绘期间不画，避免比例尺中途突兀出现
   const wx=(vw/2-ox)/scale, wy=(vh/2-oy)/scale;
   const ym=VTOP-wy/PPR;
   const lat=(2*Math.atan(Math.exp(ym))-Math.PI/2)*180/Math.PI;
@@ -2840,13 +2845,15 @@ window.addEventListener("unhandledrejection",e=>{
     hud.textContent="读取数据…";await yieldUI();
     await loadData();
     hud.textContent="建索引…";await yieldUI();
-    buildGrid();
+    await buildGrid((d,t)=>{hud.textContent="建索引 "+Math.round(d/t*100)+"%…"});
+    hud.textContent="读取地图缓存…";await yieldUI();
     const cached=await loadCachedSnap(); // 命中缓存快照则地图秒出，免分帧重绘
     resize();
     if(!cached)startSnapBuild();
     const el=((performance.now()-T0)/1000).toFixed(1);
     hud.textContent="城池战争 · 地图模式 · 拖动平移 / 滚轮缩放 (加载 "+el+"s)";
     renderIsland();
+    BOOT_DONE=true;
     setTimeout(()=>{
       if(PHASE==="loading")showBanner("连接服务器中… 请检查网络或刷新重试");
     },4000);
