@@ -458,6 +458,12 @@ class MapGame:
                           'msg': '恢复投票 %d/%d（需过半）' % (len(self.pause_votes), total)}
 
     # ---------- 内部工具 ----------
+    def _can_sail(self, i):
+        """该地块是否临水（海/湖/河岸，tools/gen_port_geo.py 预计算）：
+        建港口与跨海直航的出发/登陆都必须临水，堵死内陆港口全球飞"""
+        md = mdata.get(int(i)) or {}
+        return bool(md.get('sea') or md.get('riv'))
+
     def _player_regions(self, pid):
         return [i for i, r in self.regions.items() if r['owner'] == pid]
 
@@ -845,6 +851,8 @@ class MapGame:
             cost = spec['cost'][nxt - 1]
             if p.money < cost:
                 return False, '资金不足（需 %d 元）' % cost
+            if btype == 'port' and not self._can_sail(int(region_i)):
+                return False, '港口必须建在沿海或沿河的地块'
             if any(q['type'] == btype for q in r['queue']):
                 return False, '该设施正在建造中'
             p.money -= cost
@@ -934,6 +942,10 @@ class MapGame:
             else:
                 if not r['b'].get('port'):
                     return False, '无陆路可达，且出发地未建港口（跨海需先建港口）'
+                if not self._can_sail(from_i):
+                    return False, '内陆港口无法出海（港口需建在沿海/沿河地块）'
+                if not self._can_sail(to_i):
+                    return False, '目的地不临水，无法跨海直航（只能登陆沿海/沿河地块）'
                 path = [from_i, to_i]
                 legs = [{'mode': 'sea', 'km': mdata.segment_km(from_i, to_i)}]
             r['troops'] -= count
@@ -2500,6 +2512,10 @@ class MapGame:
                 legs = [{'mode': 'land', 'km': mdata.segment_km(path[k], path[k + 1])}
                         for k in range(len(path) - 1)]
             elif self.regions.get(from_i, {}).get('b', {}).get('port'):
+                if not self._can_sail(from_i):
+                    return False, '内陆港口无法出海（港口需建在沿海/沿河地块）'
+                if not self._can_sail(to_i):
+                    return False, '驻地不临水，无法跨海增援'
                 path = [from_i, to_i]
                 legs = [{'mode': 'sea', 'km': mdata.segment_km(from_i, to_i)}]
             else:
