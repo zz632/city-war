@@ -176,6 +176,12 @@ transition:all var(--transition-fast);position:relative}
 /* 双树节点行状态（S10）：完成/进行中/可开始/未解锁 + 进度条 */
 .dipRow.done{opacity:.62}
 .dipRow.locked{opacity:.55}
+/* 地块面板分组（iOS 设置 App 分组列表范式）：.pval 行尾值 / .pfoot 组脚注 / .pAlert 红色上下文横幅 / .pSec 组标题 */
+.pval{margin-left:auto;color:var(--text-secondary);font-size:12px;text-align:right;white-space:nowrap;max-width:60%}
+.pval .own{vertical-align:-1px}
+.pfoot{font-size:11px;color:var(--text-tertiary);line-height:1.5;padding:0 4px;margin:2px 2px 8px}
+.pAlert{display:flex;align-items:center;gap:6px;flex-wrap:wrap;background:var(--red-bg);color:var(--red);border-radius:var(--radius-sm);padding:7px 10px;font-size:13px;margin:8px 0}
+.pSec{font-size:11px;color:var(--text-tertiary);font-weight:700;letter-spacing:.3px;padding:12px 4px 4px}
 .tst{font-size:12px;white-space:nowrap}
 .tst.ok{color:var(--green)}
 .tst.run{color:var(--primary)}
@@ -1586,12 +1592,12 @@ function renderFocusSheet(){
 setInterval(()=>{renderTechSheet();renderFocusSheet()},1000);
 
 // ---------- 二进制数据（与 /map 渲染器一致） ----------
-let BOX,FR,ROFF,C,FR2,ROFF2,C2,FRr,ROFFr,Cr,nf=0;
-let WB,WF,WROFF,WC,WB2,WF2,WROFF2,WC2,RB,RF,RC,RW1,RB2,RF2,RC2,RW2,nl=0,nl2=0,nriv=0,nriv2=0;
+let BOX,FR,ROFF,C,FR2,ROFF2,C2,FR3,ROFF3,C3,FRr,ROFFr,Cr,nf=0;
+let WB,WF,WROFF,WC,WB2,WF2,WROFF2,WC2,WF3,WROFF3,WC3,RB,RF,RC,RW1,RB2,RF2,RC2,RW2,RF3,RC3,nl=0,nl2=0,nriv=0,nriv2=0;
 let ATAI=-1;
 let DATAV="0b151c46a52757b6ea65c6bb99aeb3e5.r2"; // .r2：历史上 DATAV 更新时旧版二进制仍在线上，部分客户端缓存了 78°N/85°N 投影不一致的旧数据（整体偏移一个 Y_SHIFT），追加后缀强制全部重新下载
 let WATERV="a684fa86757ab29552e6ef9131aa4a0d.r2";
-const SNAPV=3; // 快照渲染版本：底图样式/投影变更时 +1 使缓存失效（3：85°N投影约定变更后旧快照未失效，整体升版强制重建）
+const SNAPV=4; // 快照渲染版本：底图样式/投影变更时 +1 使缓存失效（4：升多级精度架构并强制重建，清掉历史版本可能产出的整体下移错位快照）
 function isGz(b){try{const u=new Uint8Array(b,0,2);return u[0]===0x1f&&u[1]===0x8b}catch(e){return false}}
 async function gunzip(b){const ds=new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"));return await new Response(ds).arrayBuffer()}
 function idbOpen(){
@@ -1854,6 +1860,85 @@ function inPolys(px,py,i){
   }
   return inside;
 }
+// ---------- 中版精度几何（加载后后台构建） ----------
+// 精版(C)与烘焙粗版(C2)之间加一级，交互期按缩放选档：scale≥2 用中版（拖动不再全程粗版锯齿），
+// scale≥6 视口只剩零星地块，直接用精版（可见地块少，逐帧重绘成本可控）
+const MID_T=1.5,MID_ZOOM=2,MID_FINE_ZOOM=6;
+let MID_READY=false;
+// Douglas-Peucker 抽稀：P 平铺坐标数组，s 起始 float 下标，n 点数，T 容差（地图像素）。
+// 返回抽稀后的平铺数组；点数没减、或抽到少于 3 点（环形退化）时返回 null 表示保留原样
+function dpSimplify(P,s,n,T){
+  if(n<4)return null;
+  const keep=new Uint8Array(n);keep[0]=1;keep[n-1]=1;
+  const st=[0,n-1];
+  while(st.length){
+    const b=st.pop(),a=st.pop();
+    const ax=P[s+a*2],ay=P[s+a*2+1],bx=P[s+b*2],by=P[s+b*2+1];
+    const dx=bx-ax,dy=by-ay,len2=dx*dx+dy*dy;
+    let mi=-1,md=-1;
+    for(let k=a+1;k<b;k++){
+      const px=P[s+k*2]-ax,py=P[s+k*2+1]-ay;
+      const tt=len2>0?(px*dx+py*dy)/len2:0;
+      let d=px*px+py*py-tt*tt*len2;if(d<0)d=0;
+      if(d>md){md=d;mi=k}
+    }
+    if(md>T*T){keep[mi]=1;st.push(a,mi,mi,b)}
+  }
+  let cnt=0;for(let k=0;k<n;k++)if(keep[k])cnt++;
+  if(cnt>=n||cnt<3)return null;
+  const out=new Array(cnt*2);let w=0;
+  for(let k=0;k<n;k++)if(keep[k]){out[w++]=P[s+k*2];out[w++]=P[s+k*2+1]}
+  return out;
+}
+async function buildMidGeo(){
+  if(!nf||FR3)return;
+  try{
+    let t0=performance.now();
+    if(nf){
+      const c3=[],ro3=[0],fr3=[0];let npt=0,nring=0;
+      for(let i=0;i<nf;i++){
+        for(let r=FR[i];r<FR[i+1];r++){
+          const s=ROFF[r]*2,n=ROFF[r+1]-ROFF[r];
+          const simp=dpSimplify(C,s,n,MID_T);
+          if(simp)for(let k=0;k<simp.length;k++)c3.push(simp[k]);
+          else for(let k=s;k<s+n*2;k++)c3.push(C[k]);
+          npt+=simp?simp.length/2:n;ro3.push(npt);nring++;
+        }
+        fr3.push(nring);
+        if(performance.now()-t0>10){await yieldUI();t0=performance.now()}
+      }
+      C3=Float32Array.from(c3);ROFF3=Int32Array.from(ro3);FR3=Int32Array.from(fr3);
+    }
+    if(nl){ // 湖泊中版：保留全部湖（烘焙粗版会整湖丢弃），只抽稀环点
+      const wc3=[],wro3=[0],wf3=[0];let wn=0;
+      for(let i=0;i<nl;i++){
+        for(let r=WF[i];r<WF[i+1];r++){
+          const s=WROFF[r]*2,n=WROFF[r+1]-WROFF[r];
+          const simp=dpSimplify(WC,s,n,MID_T);
+          if(simp)for(let k=0;k<simp.length;k++)wc3.push(simp[k]);
+          else for(let k=s;k<s+n*2;k++)wc3.push(WC[k]);
+          wn+=simp?simp.length/2:n;wro3.push(wn);
+        }
+        wf3.push(wf3[wf3.length-1]+(WF[i+1]-WF[i]));
+        if(performance.now()-t0>10){await yieldUI();t0=performance.now()}
+      }
+      WC3=Float32Array.from(wc3);WROFF3=Int32Array.from(wro3);WF3=Int32Array.from(wf3);
+    }
+    if(nriv){ // 河流中版：保端点（跨地块衔接不脱节），线型沿用 RW1
+      const rc3=[],rf3=[0];let rn=0;
+      for(let i=0;i<nriv;i++){
+        const s=RF[i]*2,n=RF[i+1]-RF[i];
+        const simp=dpSimplify(RC,s,n,MID_T);
+        if(simp)for(let k=0;k<simp.length;k++)rc3.push(simp[k]);
+        else for(let k=s;k<s+n*2;k++)rc3.push(RC[k]);
+        rn+=simp?simp.length/2:n;rf3.push(rn);
+        if((i&63)===0&&performance.now()-t0>10){await yieldUI();t0=performance.now()}
+      }
+      RC3=Float32Array.from(rc3);RF3=Int32Array.from(rf3);
+    }
+    MID_READY=true;schedule();
+  }catch(e){console.warn("中版几何构建失败",e)}
+}
 function pick(lon,lat){
   const px=X(lon),py=Y(lat);
   const xx=(((Math.floor((px/W*360+180)/CS))%180)+180)%180;
@@ -2062,43 +2147,10 @@ async function loadCachedSnap(){
 }
 // ---------- 水体 ----------
 const SEAC="#a6cbe2", RIVW=[1.1,1.7,2.5];
-function drawWater(fine,wx0,wx1,wy0,wy1){
-  if(fine){
-    if(!nl&&!nriv)return;
-    ctx.fillStyle=SEAC;ctx.strokeStyle=SEAC;ctx.lineCap="round";ctx.lineJoin="round";
-    if(nl){
-      for(let i=0;i<nl;i++){
-        const a=WB[i*4],b=WB[i*4+1],e=WB[i*4+2],d=WB[i*4+3];
-        if(e<wx0||a>wx1||d<wy0||b>wy1)continue;
-        ctx.beginPath();
-        for(let r=WF[i];r<WF[i+1];r++){
-          const s=WROFF[r]*2,t=WROFF[r+1]*2;
-          ctx.moveTo(WC[s]*scale+OX,WC[s+1]*scale+oy);
-          for(let p=s+2;p<t;p+=2)ctx.lineTo(WC[p]*scale+OX,WC[p+1]*scale+oy);
-          ctx.closePath();
-        }
-        ctx.fill("evenodd");
-      }
-    }
-    if(nriv){
-      for(let w=0;w<3;w++){
-        ctx.beginPath();let any=false;
-        for(let i=0;i<nriv;i++){
-          if((RW1[i]||0)!==w)continue;
-          const a=RB[i*4],b=RB[i*4+1],e=RB[i*4+2],d=RB[i*4+3];
-          if(e<wx0||a>wx1||d<wy0||b>wy1)continue;
-          const s=RF[i]*2,t=RF[i+1]*2;
-          ctx.moveTo(RC[s]*scale+OX,RC[s+1]*scale+oy);
-          for(let p=s+2;p<t;p+=2)ctx.lineTo(RC[p]*scale+OX,RC[p+1]*scale+oy);
-          any=true;
-        }
-        if(any){ctx.lineWidth=RIVW[w]||1.1;ctx.stroke()}
-      }
-    }
-  }else{
-    // 粗略水体：交互期每帧重绘用，大幅降低绘制量
+function drawWater(lev,wx0,wx1,wy0,wy1){
+  ctx.fillStyle=SEAC;ctx.strokeStyle=SEAC;ctx.lineCap="round";ctx.lineJoin="round";
+  if(lev===2){ // 烘焙粗版水体：交互期低倍缩放每帧重绘用，大幅降低绘制量
     if(!nl2&&!nriv2)return;
-    ctx.fillStyle=SEAC;ctx.strokeStyle=SEAC;ctx.lineCap="round";ctx.lineJoin="round";
     if(nl2){
       for(let i=0;i<nl2;i++){
         const a=WB2[i*4],b=WB2[i*4+1],e=WB2[i*4+2],d=WB2[i*4+3];
@@ -2127,6 +2179,41 @@ function drawWater(fine,wx0,wx1,wy0,wy1){
         }
         if(any){ctx.lineWidth=RIVW[w]||1.1;ctx.stroke()}
       }
+    }
+    return;
+  }
+  if(!nl&&!nriv)return;
+  // 精版(lev 0)/中版(lev 1)：同一份湖河列表，仅环点密度不同；bbox 剔除共用精版 WB/RB（超集安全）
+  const mid=lev===1;
+  const wf=mid?WF3:WF,wro=mid?WROFF3:WROFF,wc=mid?WC3:WC;
+  const rf=mid?RF3:RF,rc=mid?RC3:RC;
+  if(nl){
+    for(let i=0;i<nl;i++){
+      const a=WB[i*4],b=WB[i*4+1],e=WB[i*4+2],d=WB[i*4+3];
+      if(e<wx0||a>wx1||d<wy0||b>wy1)continue;
+      ctx.beginPath();
+      for(let r=wf[i];r<wf[i+1];r++){
+        const s=wro[r]*2,t=wro[r+1]*2;
+        ctx.moveTo(wc[s]*scale+OX,wc[s+1]*scale+oy);
+        for(let p=s+2;p<t;p+=2)ctx.lineTo(wc[p]*scale+OX,wc[p+1]*scale+oy);
+        ctx.closePath();
+      }
+      ctx.fill("evenodd");
+    }
+  }
+  if(nriv){
+    for(let w=0;w<3;w++){
+      ctx.beginPath();let any=false;
+      for(let i=0;i<nriv;i++){
+        if((RW1[i]||0)!==w)continue;
+        const a=RB[i*4],b=RB[i*4+1],e=RB[i*4+2],d=RB[i*4+3];
+        if(e<wx0||a>wx1||d<wy0||b>wy1)continue;
+        const s=rf[i]*2,t=rf[i+1]*2;
+        ctx.moveTo(rc[s]*scale+OX,rc[s+1]*scale+oy);
+        for(let p=s+2;p<t;p+=2)ctx.lineTo(rc[p]*scale+OX,rc[p+1]*scale+oy);
+        any=true;
+      }
+      if(any){ctx.lineWidth=RIVW[w]||1.1;ctx.stroke()}
     }
   }
 }
@@ -2282,11 +2369,29 @@ function drawUnits(){
     ctx.fillStyle=_tcol;ctx.fillText(msg,cv.width/DPR/2,cv.height/DPR-34);
   }
 }
-let baseCoarse=false; // 当前帧底图实际精度（draw() 按真实渲染路径设置），覆盖层必须跟随，否则交互期精细位图底图+粗版覆盖层会错位
+let baseLev=0; // 当前帧底图精度（0精/1中/2粗，draw() 按真实渲染路径设置），覆盖层必须跟随，否则涂色与底图边界错位
 function drawOverlay(){
-  // 涂色/选框与底图保持同一精度：精度由 draw() 按底图实际渲染路径（快照位图/缓存位图/几何重绘）写入 baseCoarse
-  const ovCoarse=baseCoarse;
-  const sFR=ovCoarse?FR2:FR,sRO=ovCoarse?ROFF2:ROFF,sC=ovCoarse?C2:C;
+  // 涂色/选框与底图保持同一精度：精度由 draw() 按底图实际渲染路径（快照位图/缓存位图/几何重绘）写入 baseLev
+  // 帧率保护：可视领地块数多时（中期领地扩张后的整图/洲级视图）精版几何每帧路径点数爆炸，
+  // 拖动掉帧连带 JS 计时器一起卡。按可视领地数量自适应降档：>50 降中版、>150 降粗版，
+  // 代价是降档场景涂色边界与底图差几像素（拖动/缩略视距下不可见），换取交互流畅
+  let ovLev=baseLev;
+  if(WORLD&&nf&&baseLev<2){
+    const vw=cv.width/DPR,vh=cv.height/DPR;
+    const wx0=(0-ox)/scale,wx1=(vw-ox)/scale,wy0=(0-oy)/scale,wy1=(vh-oy)/scale;
+    let visN=0;
+    for(const k in WORLD){
+      const i=+k,xa=BOX[i*4],xb=BOX[i*4+1],xe=BOX[i*4+2],xd=BOX[i*4+3];
+      if(xe<wx0||xa>wx1||xd<wy0||xb>wy1)continue;
+      visN++;
+    }
+    if(visN>150)ovLev=2;
+    else if(visN>50&&baseLev===0&&MID_READY)ovLev=1;
+  }
+  const pk=(f,m,c)=>ovLev===0?f:(ovLev===1&&MID_READY?m:c);
+  const sFR=pk(FR,FR3,FR2),
+        sRO=pk(ROFF,ROFF3,ROFF2),
+        sC=pk(C,C3,C2);
   const savedOX=OX;
   for(const oxOff of copiesVisible()){
     OX=oxOff;
@@ -2359,7 +2464,7 @@ function draw(){
   const zoomed=(vw/scale)<W*0.15||scale>1.25;
   if(!zoomed){
     lastFS.scale=0;
-    baseCoarse=snapCoarse; // 快照位图底图：粗快照期间覆盖层也用粗版
+    baseLev=snapCoarse?2:0; // 快照位图底图：粗快照期间覆盖层也用粗版
     if(snap){
       const ws=W*scale,hs=H*scale;
       const k0=Math.floor((0-ox)/ws),k1=Math.floor((vw-ox)/ws);
@@ -2380,20 +2485,24 @@ function draw(){
       ||oy!==lastFS.oy||Math.abs(dx)>0.5;
     if(!viewChanged){
       // 视图未变（每秒增量广播触发的重绘）：直接复用上帧底图，仅覆盖层重绘，消除周期性卡顿
-      ctx.drawImage(lastFine,0,0,vw,vh);baseCoarse=false;
+      ctx.drawImage(lastFine,0,0,vw,vh);baseLev=0;
     }else if(!fine&&lastFine&&lastFS.scale>0&&dx<=0.5&&dx+vw*f>=vw-0.5){
       // 交互期缩放/平移：按最近的世界副本贴上缓存底图（缓存覆盖不足时才全量重绘）
-      ctx.drawImage(lastFine,dx,oy-lastFS.oy*f,vw*f,vh*f);baseCoarse=false;
+      ctx.drawImage(lastFine,dx,oy-lastFS.oy*f,vw*f,vh*f);baseLev=0;
     }else{
-      baseCoarse=!fine; // 几何重绘：交互期=粗版几何，覆盖层同步粗版避免边界错位
-      FRr=fine?FR:FR2;ROFFr=fine?ROFF:ROFF2;Cr=fine?C:C2;
+      // 几何重绘：静止=精版；交互期按缩放选档（≥6 视口只剩零星地块直接精版，≥2 中版，否则粗版），覆盖层同步同档避免边界错位
+      baseLev=fine?0:(scale>=MID_FINE_ZOOM?0:(scale>=MID_ZOOM&&MID_READY?1:2));
+      const useMid=baseLev===1;
+      FRr=baseLev===0?FR:(useMid?FR3:FR2);
+      ROFFr=baseLev===0?ROFF:(useMid?ROFF3:ROFF2);
+      Cr=baseLev===0?C:(useMid?C3:C2);
       const ws=W*scale;
       const k0=Math.floor((0-ox)/ws),k1=Math.floor((vw-ox)/ws);
       for(let k=k0;k<=k1;k++){
         OX=ox+k*ws;
         const wx0=(0-OX)/scale,wx1=(vw-OX)/scale,wy0=(0-oy)/scale,wy1=(vh-oy)/scale;
         let cand=null;
-        if(fine){
+        if(baseLev===0){
           const gx0=Math.floor((wx0/W*360+180)/CS)-1,gx1=Math.floor((wx1/W*360+180)/CS)+1;
           const gy0=Math.floor((wy0/H*360+180)/CS)-1,gy1=Math.floor((wy1/H*360+180)/CS)+1;
           const seen=new Set();
@@ -2406,7 +2515,7 @@ function draw(){
         }
         try{
           drawLand(cand,wx0,wx1,wy0,wy1);
-          drawWater(fine,wx0,wx1,wy0,wy1);
+          drawWater(baseLev,wx0,wx1,wy0,wy1);
         }catch(e){}
       }
       if((fine||lastFS.scale<=0)&&lastFine){
@@ -2696,13 +2805,16 @@ function renderPanel(){
     const from=REG[a.path[0]],to=REG[a.path[a.path.length-1]];
     let h='<button class="close" onclick="closePanel()">✕</button>';
     h+='<h3>⚔ 军队 #'+a.id+'</h3>';
-    h+='<div><span class="own" style="background:'+(pColor(a.pid)||"#777")+'"></span>'+esc((PLAYERS[a.pid]||{}).name||"?")+(a.pid===MY_PID?"（你）":"")+'</div>';
-    h+='<div>兵力 '+fmt(a.troops)+'</div>';
-    h+='<div class="dim">'+esc(from?from.n:"?")+' → '+esc(to?to.n:"?")+'</div>';
     const spd=armySpeed(a);
-    h+='<div>行军进度 '+prog+'%（'+fmt(a.pos_km)+'/'+fmt(a.total_km)+' km，'+spd+'km/s'+(a.sea?" · 海上":"")+'）</div>';
+    h+='<div class="dipGroup"><div class="sec">概览</div>'
+      +'<div class="dipRow"><span class="name">指挥</span><span class="pval"><span class="own" style="background:'+(pColor(a.pid)||"#777")+'"></span>'
+      +esc((PLAYERS[a.pid]||{}).name||"?")+(a.pid===MY_PID?"（你）":"")+'</span></div>'
+      +'<div class="dipRow"><span class="name">兵力</span><span class="pval">'+fmt(a.troops)+'</span></div>'
+      +'<div class="dipRow"><span class="name">行军</span><span class="pval">'+esc(from?from.n:"?")+' → '+esc(to?to.n:"?")+'</span></div>'
+      +'<div class="dipRow"><span class="name">进度</span><span class="pval">'+prog+'% · '+fmt(a.pos_km)+'/'+fmt(a.total_km)+' km · '+spd+'km/s'+(a.sea?" · 海上":"")+'</span></div>'
+      +'</div>';
     const dest=to?to.n:null;
-    if(dest&&a.pid===MY_PID)h+='<div class="dim">抵达后：无主地驻扎 / 敌方或他人驻军地开战</div>';
+    if(dest&&a.pid===MY_PID)h+='<div class="pfoot">抵达后：无主地驻扎 / 敌方或他人驻军地开战</div>';
     setHTMLIfChanged(p,h);p.style.display="block";return;
   }
   if(SEL<0||!REG[SEL]){p.style.display="none";return}
@@ -2717,68 +2829,88 @@ function renderPanel(){
   h+="<h3>"+esc(rg.n)+' <span class="dim">#'+SEL+"</span></h3>";
   h+='<div class="dim">'+esc(rg.c)+" · ≈"+fmt(rg.a)+' km²</div>';
   if(picking){
-    h+='<div>初始人口 '+fmt(rg.a*2)+' · 预计启动资金 '+fmt(startMoney(rg.a))+' 元</div>';
-    if(spec){h+='<div class="dim">你是观战者，不能选地</div>'}
-    else if(myPick){h+='<div>✅ 已选此地（保密）'+(CONFLICTS.includes(SEL)?'（冲突！点击其他地块重选）':"")+'</div>'}
-    else h+='<button onclick="confirmPick()">选为出生地</button>';
+    h+='<div class="dipGroup"><div class="sec">选地</div>'
+      +'<div class="dipRow"><span class="name">初始人口 / 启动资金</span>'
+      +'<span class="pval">'+fmt(rg.a*2)+' / '+fmt(startMoney(rg.a))+' 元</span></div></div>';
+    if(spec){h+='<div class="pfoot">你是观战者，不能选地</div>'}
+    else if(myPick){h+='<div class="pAlert">✅ 已选此地（保密）'+(CONFLICTS.includes(SEL)?'冲突！点击其他地块重选':"")+'</div>'}
+    else h+='<div class="dipGroup"><div class="dipRow"><button onclick="confirmPick()">选为出生地</button></div></div>';
     setHTMLIfChanged(p,h);p.style.display="block";return;
   }
-  // playing
+  // playing：iOS 设置 App 分组范式——概览（纯信息）在前，行动/设施随后，军事外交与破坏性操作垫底
   const opid=own?own[0]:null;
   const gpid=own&&own[1]!=null?own[1]:(mine?mine.garrison:null);
-  if(opid!=null){
-    const pc=pColor(opid)||"#999";
-    h+='<div><span class="own" style="background:'+pc+'"></span>归属: '+esc((PLAYERS[opid]||{}).name||"?")+(opid===MY_PID?"（你）":"")+'</div>';
-  }else if(gpid!=null){
-    h+='<div>无主 · 驻军: '+esc((PLAYERS[gpid]||{}).name||"?")+'</div>';
-  }else{
-    h+='<div>无主之地</div>';
-  }
-  if(BATTLES[SEL]){
-    const b=BATTLES[SEL];
-    h+='<div style="color:var(--red)">⚔ 交战中: '+esc((PLAYERS[b.atk_pid]||{}).name||"?")+" "+fmt(b.atk_troops)
-      +" vs "+fmt(b.def_troops)+" "+esc((PLAYERS[b.def_pid]||{}).name||"?")+'</div>';
-  }
   if(PEND_SEND&&PEND_SEND.to===SEL){
     const st=(MY&&MY.mine&&MY.mine[PEND_SEND.from])?MY.mine[PEND_SEND.from].troops:0;
-    h+='<div style="background:var(--fill-quaternary);border-radius:var(--radius-sm);padding:6px 8px;margin-top:6px">向 <b>'+esc(rg.n)
-      +'</b> 出兵（出发地驻军 '+fmt(st)+'）</div>'
-      +'<div><input id="sendCount" type="number" min="1" max="'+st+'" value="'+st+'">'
+    h+='<div class="pAlert">⚔ 向 <b>'+esc(rg.n)+'</b> 出兵（出发地驻军 '+fmt(st)+'）</div>'
+      +'<div class="dipGroup"><div class="dipRow">'
+      +'<input id="sendCount" type="number" min="1" max="'+st+'" value="'+st+'" style="width:80px">'
       +'<button onclick="confirmSend()">确认出兵</button>'
-      +'<button class="ghost" onclick="cancelMoveMode()">取消</button></div>';
+      +'<button class="ghost" onclick="cancelMoveMode()">取消</button></div></div>';
+  }
+  const battle=BATTLES[SEL];
+  h+='<div class="dipGroup"><div class="sec">概览</div>';
+  if(opid!=null){
+    h+='<div class="dipRow"><span class="name">归属</span><span class="pval"><span class="own" style="background:'+(pColor(opid)||"#999")+'"></span>'
+      +esc((PLAYERS[opid]||{}).name||"?")+(opid===MY_PID?"（你）":"")+'</span></div>';
+  }else if(gpid!=null){
+    h+='<div class="dipRow"><span class="name">归属</span><span class="pval">无主 · '+esc((PLAYERS[gpid]||{}).name||"?")+' 驻军</span></div>';
+  }else{
+    h+='<div class="dipRow"><span class="name">归属</span><span class="pval">无主之地</span></div>';
   }
   if(mineR||mine){
     const r=mineR||mine;
-    h+='<div>人口 '+fmt(r.pop)+" · 驻军 "+fmt(r.troops)+(r.conquest?' <span class="tag">攻占地禁征兵</span>':"")+'</div>';
+    h+='<div class="dipRow"><span class="name">人口 / 驻军</span><span class="pval">'+fmt(r.pop)+" / "+fmt(r.troops)
+      +(r.conquest?' <span class="tag">攻占地</span>':"")+'</span></div>';
     const bl=[];
     for(const k in r.b){const sp=BLD[k];if(sp)bl.push('<span class="tag">'+sp.name+r.b[k]+"</span>")}
     for(const q of r.queue){const sp=BLD[q.type];if(sp)bl.push('<span class="tag">🏗'+sp.name+q.lvl+" "+Math.ceil(q.left)+"s</span>")}
-    if(bl.length)h+='<div>'+bl.join("")+'</div>';
+    if(bl.length)h+='<div class="dipRow"><span class="name">设施</span><span style="margin-left:auto;text-align:right">'+bl.join("")+'</span></div>';
   }else if(opid!=null&&opid!==MY_PID){
     // 他人地块：人口可见（地图全明），军情默认雾
     const it=INTEL[SEL]&&INTEL[SEL].info;
     if(it&&it.pop_approx!==undefined){
-      if(it.mil_fog)h+='<div class="dim">情报：人口约 '+fmt(it.pop_approx)+' · <b style="color:var(--text-secondary)">驻军情报：雾 🔒</b></div>';
-      else h+='<div class="dim">情报：人口约 '+fmt(it.pop_approx)+' · 驻军约 '+fmt(it.troops_approx)+' · 设施 '+it.b_cnt+' 座</div>';
+      if(it.mil_fog)h+='<div class="dipRow"><span class="name">情报</span><span class="pval">人口约 '+fmt(it.pop_approx)+' · 驻军 🔒雾</span></div>';
+      else h+='<div class="dipRow"><span class="name">情报</span><span class="pval">人口约 '+fmt(it.pop_approx)+' · 驻军约 '+fmt(it.troops_approx)+' · 设施 '+it.b_cnt+' 座</span></div>';
     }else{
-      h+='<div class="dim">情报收集中…</div>';
+      h+='<div class="dipRow"><span class="name">情报</span><span class="pval">收集ing…</span></div>';
       socket.emit("mm_region_info",{room_id:ROOM_ID,player_id:MY_PID,region:SEL});
     }
   }
-  h+='<hr style="border:none;border-top:1px solid var(--border);margin:8px 0">';
+  if(battle){
+    const b=battle;
+    h+='<div class="dipRow"><span class="name" style="color:var(--red)">⚔ 交战中</span><span class="pval">'
+      +esc((PLAYERS[b.atk_pid]||{}).name||"?")+" "+fmt(b.atk_troops)+" vs "+fmt(b.def_troops)+" "+esc((PLAYERS[b.def_pid]||{}).name||"?")+'</span></div>';
+  }
+  h+='</div>';
   if(mineR){
+    // ---- 行动 ----
+    h+='<div class="dipGroup"><div class="sec">行动</div>';
     if(!mineR.conquest){
       const cap=Math.max(0,Math.floor(mineR.pop*0.2-mineR.recruited));
       // 兵营降低征兵单价（P3，显示与引擎 BARRACKS_RECRUIT_DISC 一致，实际扣费以服务端为准）
       const bl=mineR.b.barracks||0;
       const price=bl?(1-BLD.barracks.rd[bl-1]):1;
-      h+='<div>征兵（≤该地人口20%，还可征 '+fmt(cap)+'，'+price+'元/人'+(bl?" · 兵营折扣":"")+'）</div>';
-      h+='<div><input id="recruitCount" type="number" min="1" max="'+cap+'" value="'+Math.min(cap,1000)+'">'
-        +'<button onclick="recruitSel()"'+(cap<1?" disabled":"")+'>征兵</button></div>';
+      h+='<div class="dipRow"><span class="name">征兵</span><span class="pval">还可征 '+fmt(cap)+' · '+price+'元/人'+(bl?" · 兵营折扣":"")+'</span>'
+        +'<div style="width:100%"><input id="recruitCount" type="number" min="1" max="'+cap+'" value="'+Math.min(cap,1000)+'">'
+        +'<button onclick="recruitSel()"'+(cap<1?" disabled":"")+'>征兵</button>'
+        +'<span class="dim">≤该地人口20%</span></div></div>';
     }
-    const myMoney=MY&&MY.me?MY.me.money:0;
+    if(mineR.troops>0){
+      h+='<div class="dipRow"><span class="name">出兵 / 解散</span><span class="pval">驻军 '+fmt(mineR.troops)+'</span>'
+        +'<div style="width:100%"><button onclick="MOVE_MODE={from:'+SEL+'};renderPanel()">⚔ 出兵（点击地图选目的地）</button>'
+        +'<input id="disbandCount" type="number" min="1" max="'+mineR.troops+'" value="'+mineR.troops+'" style="width:80px">'
+        +'<button class="ghost" onclick="disbandSel()">解散（不返钱）</button></div></div>';
+    }
+    if(mineR.owner===MY_PID){
+      h+='<div class="dipRow"><span class="name">驻军情报</span><span class="pval">'+(mineR.public_mil?"公开":"🔒雾")+'</span>'
+        +'<div style="width:100%"><button class="ghost" onclick="act(\'set_mil\',{region:'+SEL+',public:'+(mineR.public_mil?"false":"true")+'})">'
+        +(mineR.public_mil?"隐藏该地驻军情报":"公开该地驻军情报")+'</button></div></div>';
+    }
+    h+='</div>';
     // ---- 设施「建造/管理」双 Tab（iOS Segmented Control） ----
     // 建造=未建设施按分类分组；管理=已建成/建造中；空地只显示建造、建满只显示管理，两态自动切换
+    const myMoney=MY&&MY.me?MY.me.money:0;
     const hasBuildable=Object.keys(BLD).some(k=>(mineR.b[k]||0)<BLD[k].max&&!mineR.queue.some(q=>q.type===k));
     const hasManaged=mineR.queue.length>0||Object.keys(mineR.b).some(k=>mineR.b[k]>0);
     if(PANEL_TAB_SEL!==SEL){
@@ -2787,6 +2919,7 @@ function renderPanel(){
     }
     if(PANEL_BTAB==="build"&&!hasBuildable)PANEL_BTAB="manage";
     if(PANEL_BTAB==="manage"&&!hasManaged)PANEL_BTAB="build";
+    h+='<div class="pSec">设施</div>';
     if(hasBuildable&&hasManaged){
       h+='<div id="panelSeg" role="tablist">'
         +'<button class="segBtn'+(PANEL_BTAB==="build"?" sel":"")+'" role="tab" aria-selected="'+(PANEL_BTAB==="build")+'" onclick="panelTab(\'build\')">建造</button>'
@@ -2794,38 +2927,41 @@ function renderPanel(){
         +'</div>';
     }
     h+=(PANEL_BTAB==="build")?panelBuildHTML(mineR,myMoney):panelManageHTML(mineR,myMoney);
-    if(mineR.troops>0){
-      h+='<div style="margin-top:6px"><button onclick="MOVE_MODE={from:'+SEL+'};renderPanel()">⚔ 出兵（点击后选目的地）</button></div>';
-      h+='<div><input id="disbandCount" type="number" min="1" max="'+mineR.troops+'" value="'+mineR.troops+'">'
-        +'<button class="ghost" onclick="disbandSel()">解散军队（不返钱）</button></div>';
-    }
-    if(mineR.owner===MY_PID){
-      h+='<div style="margin-top:4px"><button class="ghost" onclick="act(\'set_mil\',{region:'+SEL+',public:'+(mineR.public_mil?"false":"true")+'})">'
-        +(mineR.public_mil?"🔒 隐藏该地军情（雾）":"👁 公开该地驻军情报")+'</button>'
-        +'<span class="dim" style="margin-left:6px">当前：'+(mineR.public_mil?"公开":"雾")+'</span></div>';
-    }
-    h+='<div style="margin-top:4px"><button class="ghost" onclick="openDipForm({type:\'trade\',giveRegion:'+SEL+',giveSrc:'+SEL+'})">📜 提案（出此地 / 此地驻军）</button></div>';
+    // ---- 外交 ----
+    h+='<div class="dipGroup"><div class="sec">外交</div>'
+      +'<div class="dipRow"><button onclick="openDipForm({type:\'trade\',giveRegion:'+SEL+',giveSrc:'+SEL+'})">📜 提案（出此地 / 此地驻军）</button></div></div>';
     if(MOVE_MODE&&MOVE_MODE.from===SEL){
-      h+='<div style="color:var(--red)">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>';
+      h+='<div class="pfoot" style="color:var(--red)">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>';
     }
   }else if(opid==null){
+    // ---- 殖民 ----
     const price=Math.round(rg.a*(MY&&MY.colonize_price||1));
     const myMoney=MY&&MY.me?MY.me.money:0;
-    h+='<div>殖民价 '+fmt(price)+" 元（"+(MY&&MY.colonize_price||1)+"元/km²，附带 2人/km²）</div>";
-    h+='<button onclick="colonizeSel()"'+(myMoney<price?" disabled":"")+'>购买 / 殖民</button>';
-    h+='<div class="dim">须与你的领土相邻或有己方驻军</div>';
+    h+='<div class="dipGroup"><div class="sec">殖民</div>'
+      +'<div class="dipRow"><span class="name">殖民价</span><span class="pval">'+fmt(price)+' 元 · '+(MY&&MY.colonize_price||1)+'元/km² · 附带 2人/km²</span>'
+      +'<div style="width:100%"><button onclick="colonizeSel()"'+(myMoney<price?" disabled":"")+'>购买 / 殖民</button>'
+      +(myMoney<price?'<span class="dim">资金不足（现有 '+fmt(myMoney)+' 元）</span>':"")+'</div></div></div>'
+      +'<div class="pfoot">须与你的领土相邻或有己方驻军</div>';
   }else if(opid!==MY_PID){
-    h+='<div class="dim">他人地块：从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
+    // ---- 军事 ----
+    h+='<div class="dipGroup"><div class="sec">军事</div>';
     if(DIP_TREATIES.wars&&DIP_TREATIES.wars.indexOf(opid)>=0){
-      h+='<div style="margin-top:4px"><span class="pbtn" style="color:var(--red)">⚔ 与 '+esc((PLAYERS[opid]||{}).name||opid)+' 交战中</span>'
-        +'<button class="ghost" onclick="openDipForm({to:\''+opid+'\',type:\'ceasefire\'})">🕊 提议停战</button></div>';
+      h+='<div class="dipRow"><span class="name" style="color:var(--red)">⚔ 交战中</span>'
+        +'<div style="width:100%"><button class="ghost" onclick="openDipForm({to:\''+opid+'\',type:\'ceasefire\'})">🕊 提议停战</button></div></div>';
     }else if((PLAYERS[opid]||{}).alive!==false){
-      h+='<div style="margin-top:4px"><button class="ghost" onclick="quickWar(\''+opid+'\')">⚔ 对其宣战</button>'
-        +'<button class="ghost" onclick="openDipForm({type:\'ultimatum\',wantRegion:'+SEL+',to:\''+opid+'\'})">⚔ 最后通牒（索此地）</button>'
-        +'<span class="dim" style="margin-left:6px">进攻前必须宣战</span></div>';
+      h+='<div class="dipRow"><span class="name">宣战</span>'
+        +'<div style="width:100%"><button class="ghost" onclick="quickWar(\''+opid+'\')">⚔ 对其宣战</button>'
+        +'<button class="ghost" onclick="openDipForm({type:\'ultimatum\',wantRegion:'+SEL+',to:\''+opid+'\'})">⚔ 最后通牒（索此地）</button></div></div>'
+        +'<div class="pfoot">进攻前必须宣战</div>';
+    }else{
+      h+='<div class="dipRow"><span class="name">状态</span><span class="pval">该玩家已出局</span></div>';
     }
-    h+='<div style="margin-top:4px"><button onclick="openDipForm({type:\'trade\',wantRegion:'+SEL+',to:\''+opid+'\'})">📜 提案（求购此地）</button>'
-      +'<button class="ghost" onclick="quickPassage(\''+opid+'\')">🕊 请求借道</button></div>';
+    h+='</div>';
+    // ---- 外交 ----
+    h+='<div class="dipGroup"><div class="sec">外交</div>'
+      +'<div class="dipRow"><button onclick="openDipForm({type:\'trade\',wantRegion:'+SEL+',to:\''+opid+'\'})">📜 提案（求购此地）</button>'
+      +'<button class="ghost" onclick="quickPassage(\''+opid+'\')">🕊 请求借道</button></div></div>'
+      +'<div class="pfoot">从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
   }
   setHTMLIfChanged(p,h);p.style.display="block";
 }
@@ -2851,6 +2987,7 @@ window.addEventListener("unhandledrejection",e=>{
     if(cached)BOOT_DONE=true;
     resize();
     if(!cached)startSnapBuild();
+    buildMidGeo(); // 后台分帧构建中版精度几何（不阻塞加载，构建完成前交互期自动退回粗版）
     const el=((performance.now()-T0)/1000).toFixed(1);
     hud.textContent="城池战争 · 地图模式 · 拖动平移 / 滚轮缩放 (加载 "+el+"s)";
     renderIsland();
