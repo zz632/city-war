@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>游戏 - 城池战争</title>
-    <link rel="stylesheet" href="/static/css/main.css?v=18">
-    <link rel="stylesheet" href="/static/css/apple.css?v=1">
+    <link rel="stylesheet" href="/static/css/glisse.css?v=1">
+    <link rel="stylesheet" href="/static/css/main.css?v=19">
+    <link rel="stylesheet" href="/static/css/apple.css?v=2">
     <link rel="manifest" href="/static/manifest.json">
     <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png?v=2">
     <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=2">
@@ -27,23 +28,23 @@
 
         <!-- 顶部状态 -->
         <div class="game-top">
-            <div class="stat-box">
+            <div class="stat-box lg-glass">
                 <div class="stat-val" id="statRound">1</div>
                 <div class="stat-lbl">回合</div>
             </div>
-            <div class="stat-box" id="statMultBox" style="display:none">
+            <div class="stat-box lg-glass" id="statMultBox" style="display:none">
                 <div class="stat-val" id="statMult" style="color:var(--red)">×2</div>
                 <div class="stat-lbl">倍率</div>
             </div>
-            <div class="stat-box">
+            <div class="stat-box lg-glass">
                 <div class="stat-val" id="statCities">100</div>
                 <div class="stat-lbl">城池</div>
             </div>
-            <div class="stat-box">
+            <div class="stat-box lg-glass">
                 <div class="stat-val" id="statCards">0</div>
                 <div class="stat-lbl">技能卡</div>
             </div>
-            <div class="stat-box">
+            <div class="stat-box lg-glass">
                 <div class="stat-val" id="statPhase">行动</div>
                 <div class="stat-lbl">阶段</div>
             </div>
@@ -75,7 +76,7 @@
                 </div>
 
                 <!-- 操作面板 -->
-                <div class="action-panel" style="margin-top:16px" id="actionPanel">
+                <div class="action-panel lg-glass" data-variant="regular" style="margin-top:16px" id="actionPanel">
                     <div class="section-title" style="margin-bottom:10px" id="actionPanelTitle">选择行动</div>
                     <div class="action-grid" id="actionGrid">
                         <button class="act-btn" data-action="attack">
@@ -118,7 +119,7 @@
                 </div>
 
                 <!-- 濒死抉择面板（默认隐藏，仅濒死玩家可见） -->
-                <div class="action-panel" style="margin-top:16px;display:none;border-color:#ef4444" id="deathChoicePanel">
+                <div class="action-panel lg-glass" data-variant="regular" style="margin-top:16px;display:none;border-color:#ef4444" id="deathChoicePanel">
                     <div class="section-title" style="margin-bottom:10px;color:#ef4444">濒死抉择</div>
                     <div id="deathChoiceInfo" style="text-align:center;font-size:15px;line-height:1.8;color:var(--text-dim);margin-bottom:12px"></div>
                     <div style="display:flex;gap:8px;justify-content:center">
@@ -129,7 +130,7 @@
                 </div>
 
                 <!-- 约战面板（默认隐藏） -->
-                <div class="action-panel" style="margin-top:16px;display:none" id="duelPanel">
+                <div class="action-panel lg-glass" data-variant="regular" style="margin-top:16px;display:none" id="duelPanel">
                     <div class="section-title" style="margin-bottom:10px;color:#ef4444">约战 - 俄罗斯轮盘</div>
                     <div id="duelInfo" style="font-size:14px;line-height:1.8;color:var(--text-dim);margin-bottom:12px"></div>
                     <div id="duelChambers" style="display:flex;gap:6px;justify-content:center;margin-bottom:16px"></div>
@@ -145,7 +146,7 @@
                 </div>
 
                 <!-- 会议面板（默认隐藏） -->
-                <div class="action-panel" style="margin-top:16px;display:none" id="meetingPanel">
+                <div class="action-panel lg-glass" data-variant="regular" style="margin-top:16px;display:none" id="meetingPanel">
                     <div class="section-title" style="margin-bottom:10px">本轮小结</div>
                     <div id="meetingMessages" style="font-size:14px;line-height:1.8;color:var(--text-dim);margin-bottom:16px"></div>
                     <button class="btn btn-primary btn-block btn-lg" id="continueBtn">
@@ -154,7 +155,7 @@
                 </div>
 
                 <!-- 拍卖面板（默认隐藏） -->
-                <div class="action-panel" style="margin-top:16px;display:none" id="auctionPanel">
+                <div class="action-panel lg-glass" data-variant="regular" style="margin-top:16px;display:none" id="auctionPanel">
                     <div class="section-title" style="margin-bottom:10px">拍卖会</div>
                     <div class="auction-card" id="auctionSkillCard">
                         <div class="auction-skill-name" id="auctionSkillName"></div>
@@ -178,7 +179,7 @@
             <!-- 右侧：技能卡 + 聊天 -->
             <div class="game-right">
                 <!-- 技能卡 -->
-                <div class="card" id="skillCardArea" style="display:none">
+                <div class="card lg-glass" data-variant="regular" id="skillCardArea" style="display:none">
                     <div class="section-title">技能卡</div>
                     <div id="skillCards"></div>
                     <!-- 自己的增益状态栏 -->
@@ -189,7 +190,7 @@
                 </div>
 
                 <!-- 聊天 -->
-                <div class="card" id="chatArea" style="display:flex;flex-direction:column">
+                <div class="card lg-glass" data-variant="regular" id="chatArea" style="display:flex;flex-direction:column">
                     <div class="section-title">聊天</div>
                     <div class="chat-messages" id="chatMessages"></div>
                     <div class="chat-bar">
@@ -205,7 +206,7 @@
 
     <!-- 帮助弹窗 -->
     <div id="helpModal" style="display:none;position:fixed;inset:0;z-index:150;background:rgba(0,0,0,0.5);backdrop-filter:blur(4px)">
-        <div style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(520px,92vw);max-height:85vh;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.3)">
+        <div class="lg-glass" data-variant="regular" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:min(520px,92vw);max-height:85vh;overflow-y:auto;background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.3)">
             <div style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--surface)">
                 <span style="font-size:17px;font-weight:700;color:var(--text)">怎么玩</span>
                 <button id="helpModalClose" style="background:none;border:none;cursor:pointer;padding:6px;border-radius:8px;color:var(--text-secondary);display:flex" title="关闭">
@@ -261,7 +262,7 @@
         </div>
     </div>
 
-    <div id="toast" class="toast"></div>
+    <div id="toast" class="toast lg-glass"></div>
     <script src="/static/js/socket.io.min.js"></script>
     <script src="/static/js/settings.js?v=17"></script>
     <script src="/static/js/main.js?v=14"></script>

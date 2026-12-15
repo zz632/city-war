@@ -4,8 +4,9 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>城池战争</title>
-    <link rel="stylesheet" href="/static/css/main.css?v=18">
-    <link rel="stylesheet" href="/static/css/apple.css?v=1">
+    <link rel="stylesheet" href="/static/css/glisse.css?v=1">
+    <link rel="stylesheet" href="/static/css/main.css?v=19">
+    <link rel="stylesheet" href="/static/css/apple.css?v=2">
     <link rel="manifest" href="/static/manifest.json">
     <link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png?v=2">
     <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png?v=2">
@@ -26,7 +27,7 @@
         </div>
 
         <!-- 登录/注册区域（在线模式显示） -->
-        <div id="auth-section" class="card" style="display:none">
+        <div id="auth-section" class="card lg-glass" data-variant="regular" style="display:none">
             <!-- 登录表单 -->
             <div id="auth-login">
                 <div class="field">
@@ -106,7 +107,7 @@
         </div>
 
         <!-- 游戏主卡片（登录后或本地模式显示） -->
-        <div id="game-section" class="card" style="display:none">
+        <div id="game-section" class="card lg-glass" data-variant="regular" style="display:none">
             <!-- 已登录提示（在线模式） -->
             <div id="logged-in-info" class="logged-in-info" style="display:none">
                 <span id="logged-in-name"></span>
@@ -159,11 +160,11 @@
     </div>
 
     <!-- Toast -->
-    <div id="toast" class="toast"></div>
+    <div id="toast" class="toast lg-glass"></div>
 
     <!-- 更多登录方式弹窗 -->
     <div id="moreLoginModal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeMoreLoginModal()">
-        <div class="modal-card" style="max-width:360px">
+        <div class="modal-card lg-glass" data-variant="regular" style="max-width:360px">
             <div class="modal-header">
                 <h3>其他登录方式</h3>
                 <button class="modal-close" onclick="closeMoreLoginModal()">&times;</button>

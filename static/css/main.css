@@ -9,7 +9,7 @@ body {
     background: var(--bg);
     background-size: cover;
     background-position: center;
-    background-attachment: fixed;
+    /* 不用 background-attachment:fixed：移动端滚动时强制整层重绘，卡顿来源之一 */
     color: var(--text);
     line-height: 1.47;
     min-height: 100vh;
