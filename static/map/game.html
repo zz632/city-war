@@ -65,10 +65,20 @@ opacity:0;transition:opacity .25s,transform .25s;cursor:pointer}
 .ctab{position:relative}
 .ctab.dot::after{content:"";display:inline-block;width:7px;height:7px;background:var(--red);border-radius:50%;
 margin-left:4px;vertical-align:1px;box-shadow:0 0 0 2px rgba(255,59,48,.25)}
-/* ---- 操作面板（桌面右侧 / 手机底部卡） ---- */
-#panel{position:fixed;right:14px;top:70px;width:290px;max-height:calc(100vh - 180px);overflow-y:auto;display:none;
-background:var(--material-bar);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);border:1px solid var(--border);border-radius:var(--radius-sm);z-index:15;padding:12px 14px;
+/* ---- 操作面板（桌面右侧 Sidebar / 手机底部卡）——iPad 设置范式：左侧分类导航 + 右侧当前分类内容 ---- */
+#panel{position:fixed;right:14px;top:70px;width:340px;max-height:calc(100vh - 180px);display:none;flex-direction:row;overflow:hidden;
+background:var(--material-bar);-webkit-backdrop-filter:var(--material-blur);backdrop-filter:var(--material-blur);border:1px solid var(--border);border-radius:var(--radius-sm);z-index:15;
 font-size:13px;color:var(--text);box-shadow:var(--shadow-lg);line-height:1.7}
+#panel .pSide{width:104px;flex-shrink:0;padding:12px 8px 10px;border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+#panel .pSide h3{margin:0 0 2px;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#panel .pSide .dim{font-size:11px;margin-bottom:8px}
+#panel .pNav{display:flex;flex-direction:column;gap:2px;overflow-y:auto;min-height:0}
+#panel .pNavBtn{border:none;background:transparent;color:var(--text-secondary);font-family:inherit;font-size:13px;text-align:left;
+padding:7px 10px;border-radius:var(--radius-sm);cursor:pointer;transition:background var(--transition-fast);white-space:nowrap}
+#panel .pNavBtn:not(.sel):hover{background:var(--surface-hover)}
+#panel .pNavBtn.sel{background:var(--primary-bg);color:var(--primary);font-weight:600}
+#panel .pNavBtn .ic{display:inline-block;width:20px;text-align:center;margin-right:2px}
+#panel .pBody{flex:1;min-width:0;overflow-y:auto;padding:12px 14px 14px}
 #panel h3{margin:0 0 4px;font-size:16px}
 #panel .dim{color:var(--text-secondary);font-size:12px}
 #panel .own{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px;vertical-align:-1px}
@@ -95,7 +105,13 @@ background:var(--primary);color:#fff;border:none;border-radius:var(--radius-sm);
 #panel .cfm.danger{background:var(--red-bg)}
 /* 手机：面板变底部卡片 */
 @media (max-width:720px), (pointer:coarse){
-  #panel{left:10px;right:10px;top:auto;bottom:10px;width:auto;max-height:46vh}
+  #panel{left:10px;right:10px;top:auto;bottom:10px;width:auto;max-height:46vh;flex-direction:column}
+  #panel .pSide{width:auto;flex-direction:column;align-items:stretch;gap:6px;padding:10px 12px 8px;border-right:none;border-bottom:1px solid var(--border)}
+  #panel .pSide h3{margin:0 26px 0 0}
+  #panel .pSide .dim{display:none}
+  #panel .pNav{flex-direction:row;overflow-x:auto;overflow-y:hidden}
+  #panel .pNavBtn{flex-shrink:0;padding:6px 10px}
+  #panel .pBody{padding:10px 12px 12px}
   #chatBox{width:auto;right:10px;bottom:calc(46vh + 20px)}
 }
 /* ---- 聊天 ---- */
@@ -2730,6 +2746,8 @@ function confirmSend(){
 // ---------- 面板 ----------
 // 设施「建造/管理」双 Tab 状态（iOS Segmented Control，范式同外交弹窗）
 let PANEL_BTAB="build",PANEL_BCONF=null,PANEL_DCONF=null,PANEL_TAB_SEL=-1;
+let PANEL_CAT="overview",PANEL_CAT_SEL=-1; // Sidebar 当前分类与所属地块（换地块自动回概览）
+function panelCat(c){PANEL_CAT=c;renderPanel()}
 function panelTab(t){PANEL_BTAB=t;PANEL_BCONF=null;PANEL_DCONF=null;renderPanel()}
 function panelBuildAsk(k){PANEL_BCONF=(PANEL_BCONF===k?null:k);PANEL_DCONF=null;renderPanel()}
 function panelBuildNo(){PANEL_BCONF=null;renderPanel()}
@@ -2814,7 +2832,7 @@ function renderPanel(){
     if(!a){p.style.display="none";SEL_ARMY=0;return}
     const prog=Math.min(100,Math.round(a.pos_km/Math.max(a.total_km,1)*100));
     const from=REG[a.path[0]],to=REG[a.path[a.path.length-1]];
-    let h='<button class="close" onclick="closePanel()">✕</button>';
+    let h='<button class="close" onclick="closePanel()">✕</button><div class="pBody">';
     h+='<h3>⚔ 军队 #'+a.id+'</h3>';
     const spd=armySpeed(a);
     h+='<div class="dipGroup"><div class="sec">概览</div>'
@@ -2826,7 +2844,7 @@ function renderPanel(){
       +'</div>';
     const dest=to?to.n:null;
     if(dest&&a.pid===MY_PID)h+='<div class="pfoot">抵达后：无主地驻扎 / 敌方或他人驻军地开战</div>';
-    setHTMLIfChanged(p,h);p.style.display="block";return;
+    h+='</div>';setHTMLIfChanged(p,h);p.style.display="flex";return;
   }
   if(SEL<0||!REG[SEL]){p.style.display="none";return}
   const rg=REG[SEL];
@@ -2837,20 +2855,40 @@ function renderPanel(){
   const myPick=MY_PICK===SEL;
   const spec=PLAYERS[MY_PID]&&PLAYERS[MY_PID].is_spectator;
   let h='<button class="close" onclick="closePanel()">✕</button>';
-  h+="<h3>"+esc(rg.n)+' <span class="dim">#'+SEL+"</span></h3>";
-  h+='<div class="dim">'+esc(rg.c)+" · ≈"+fmt(rg.a)+' km²</div>';
   if(picking){
+    h+='<div class="pBody">'
+      +"<h3>"+esc(rg.n)+' <span class="dim">#'+SEL+"</span></h3>"
+      +'<div class="dim">'+esc(rg.c)+" · ≈"+fmt(rg.a)+' km²</div>';
     h+='<div class="dipGroup"><div class="sec">选地</div>'
       +'<div class="dipRow"><span class="name">初始人口 / 启动资金</span>'
       +'<span class="pval">'+fmt(rg.a*2)+' / '+fmt(startMoney(rg.a))+' 元</span></div></div>';
     if(spec){h+='<div class="pfoot">你是观战者，不能选地</div>'}
     else if(myPick){h+='<div class="pAlert">✅ 已选此地（保密）'+(CONFLICTS.includes(SEL)?'冲突！点击其他地块重选':"")+'</div>'}
     else h+='<div class="dipGroup"><div class="dipRow"><button onclick="confirmPick()">选为出生地</button></div></div>';
-    setHTMLIfChanged(p,h);p.style.display="block";return;
+    h+='</div>';setHTMLIfChanged(p,h);p.style.display="flex";return;
   }
-  // playing：iOS 设置 App 分组范式——概览（纯信息）在前，行动/设施随后，军事外交与破坏性操作垫底
+  // playing：Sidebar 范式（iPad 设置）——左侧分类导航 + 右侧当前分类内容，组内仍为 iOS inset grouped 列表
   const opid=own?own[0]:null;
   const gpid=own&&own[1]!=null?own[1]:(mine?mine.garrison:null);
+  const myMoney=MY&&MY.me?MY.me.money:0;
+  const hasWar=opid!=null&&opid!==MY_PID;
+  const hasCol=opid==null;
+  const NAVS=[["overview","📋","概览"]];
+  if(mineR)NAVS.push(["action","⚡","行动"],["build","🏗","设施"]);
+  if(hasWar)NAVS.push(["war","⚔","军事"]);
+  NAVS.push(["dip","📜","外交"]);
+  if(hasCol)NAVS.push(["col","🏴","殖民"]);
+  if(PANEL_CAT_SEL!==SEL){PANEL_CAT_SEL=SEL;PANEL_CAT="overview"}
+  if(!NAVS.some(n=>n[0]===PANEL_CAT))PANEL_CAT="overview";
+  h+='<div class="pSide">'
+    +"<h3>"+esc(rg.n)+' <span class="dim">#'+SEL+"</span></h3>"
+    +'<div class="dim">'+esc(rg.c)+" · ≈"+fmt(rg.a)+' km²</div>'
+    +'<div class="pNav" role="tablist">';
+  for(const nc of NAVS){
+    h+='<button class="pNavBtn'+(PANEL_CAT===nc[0]?" sel":"")+'" role="tab" aria-selected="'+(PANEL_CAT===nc[0])
+      +'" onclick="panelCat(\''+nc[0]+'\')"><span class="ic">'+nc[1]+'</span>'+nc[2]+'</button>';
+  }
+  h+='</div></div><div class="pBody">';
   if(PEND_SEND&&PEND_SEND.to===SEL){
     const st=(MY&&MY.mine&&MY.mine[PEND_SEND.from])?MY.mine[PEND_SEND.from].troops:0;
     h+='<div class="pAlert">⚔ 向 <b>'+esc(rg.n)+'</b> 出兵（出发地驻军 '+fmt(st)+'）</div>'
@@ -2859,43 +2897,46 @@ function renderPanel(){
       +'<button onclick="confirmSend()">确认出兵</button>'
       +'<button class="ghost" onclick="cancelMoveMode()">取消</button></div></div>';
   }
-  const battle=BATTLES[SEL];
-  h+='<div class="dipGroup"><div class="sec">概览</div>';
-  if(opid!=null){
-    h+='<div class="dipRow"><span class="name">归属</span><span class="pval"><span class="own" style="background:'+(pColor(opid)||"#999")+'"></span>'
-      +esc((PLAYERS[opid]||{}).name||"?")+(opid===MY_PID?"（你）":"")+'</span></div>';
-  }else if(gpid!=null){
-    h+='<div class="dipRow"><span class="name">归属</span><span class="pval">无主 · '+esc((PLAYERS[gpid]||{}).name||"?")+' 驻军</span></div>';
-  }else{
-    h+='<div class="dipRow"><span class="name">归属</span><span class="pval">无主之地</span></div>';
-  }
-  if(mineR||mine){
-    const r=mineR||mine;
-    h+='<div class="dipRow"><span class="name">人口 / 驻军</span><span class="pval">'+fmt(r.pop)+" / "+fmt(r.troops)
-      +(r.conquest?' <span class="tag">攻占地</span>':"")+'</span></div>';
-    const bl=[];
-    for(const k in r.b){const sp=BLD[k];if(sp)bl.push('<span class="tag">'+sp.name+r.b[k]+"</span>")}
-    for(const q of r.queue){const sp=BLD[q.type];if(sp)bl.push('<span class="tag">🏗'+sp.name+q.lvl+" "+Math.ceil(q.left)+"s</span>")}
-    if(bl.length)h+='<div class="dipRow"><span class="name">设施</span><span style="margin-left:auto;text-align:right">'+bl.join("")+'</span></div>';
-  }else if(opid!=null&&opid!==MY_PID){
-    // 他人地块：人口可见（地图全明），军情默认雾
-    const it=INTEL[SEL]&&INTEL[SEL].info;
-    if(it&&it.pop_approx!==undefined){
-      if(it.mil_fog)h+='<div class="dipRow"><span class="name">情报</span><span class="pval">人口约 '+fmt(it.pop_approx)+' · 驻军 🔒雾</span></div>';
-      else h+='<div class="dipRow"><span class="name">情报</span><span class="pval">人口约 '+fmt(it.pop_approx)+' · 驻军约 '+fmt(it.troops_approx)+' · 设施 '+it.b_cnt+' 座</span></div>';
+  const mvFoot=(MOVE_MODE&&MOVE_MODE.from===SEL)
+    ?'<div class="pfoot" style="color:var(--red)">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>':"";
+  if(PANEL_CAT==="overview"){
+    h+='<div class="dipGroup"><div class="sec">概览</div>';
+    if(opid!=null){
+      h+='<div class="dipRow"><span class="name">归属</span><span class="pval"><span class="own" style="background:'+(pColor(opid)||"#999")+'"></span>'
+        +esc((PLAYERS[opid]||{}).name||"?")+(opid===MY_PID?"（你）":"")+'</span></div>';
+    }else if(gpid!=null){
+      h+='<div class="dipRow"><span class="name">归属</span><span class="pval">无主 · '+esc((PLAYERS[gpid]||{}).name||"?")+' 驻军</span></div>';
     }else{
-      h+='<div class="dipRow"><span class="name">情报</span><span class="pval">收集ing…</span></div>';
-      socket.emit("mm_region_info",{room_id:ROOM_ID,player_id:MY_PID,region:SEL});
+      h+='<div class="dipRow"><span class="name">归属</span><span class="pval">无主之地</span></div>';
     }
-  }
-  if(battle){
-    const b=battle;
-    h+='<div class="dipRow"><span class="name" style="color:var(--red)">⚔ 交战中</span><span class="pval">'
-      +esc((PLAYERS[b.atk_pid]||{}).name||"?")+" "+fmt(b.atk_troops)+" vs "+fmt(b.def_troops)+" "+esc((PLAYERS[b.def_pid]||{}).name||"?")+'</span></div>';
-  }
-  h+='</div>';
-  if(mineR){
-    // ---- 行动 ----
+    if(mineR||mine){
+      const r=mineR||mine;
+      h+='<div class="dipRow"><span class="name">人口 / 驻军</span><span class="pval">'+fmt(r.pop)+" / "+fmt(r.troops)
+        +(r.conquest?' <span class="tag">攻占地</span>':"")+'</span></div>';
+      const bl=[];
+      for(const k in r.b){const sp=BLD[k];if(sp)bl.push('<span class="tag">'+sp.name+r.b[k]+"</span>")}
+      for(const q of r.queue){const sp=BLD[q.type];if(sp)bl.push('<span class="tag">🏗'+sp.name+q.lvl+" "+Math.ceil(q.left)+"s</span>")}
+      if(bl.length)h+='<div class="dipRow"><span class="name">设施</span><span style="margin-left:auto;text-align:right">'+bl.join("")+'</span></div>';
+    }else if(opid!=null&&opid!==MY_PID){
+      // 他人地块：人口可见（地图全明），军情默认雾
+      const it=INTEL[SEL]&&INTEL[SEL].info;
+      if(it&&it.pop_approx!==undefined){
+        if(it.mil_fog)h+='<div class="dipRow"><span class="name">情报</span><span class="pval">人口约 '+fmt(it.pop_approx)+' · 驻军 🔒雾</span></div>';
+        else h+='<div class="dipRow"><span class="name">情报</span><span class="pval">人口约 '+fmt(it.pop_approx)+' · 驻军约 '+fmt(it.troops_approx)+' · 设施 '+it.b_cnt+' 座</span></div>';
+      }else{
+        h+='<div class="dipRow"><span class="name">情报</span><span class="pval">收集ing…</span></div>';
+        socket.emit("mm_region_info",{room_id:ROOM_ID,player_id:MY_PID,region:SEL});
+      }
+    }
+    if(BATTLES[SEL]){
+      const b=BATTLES[SEL];
+      h+='<div class="dipRow"><span class="name" style="color:var(--red)">⚔ 交战中</span><span class="pval">'
+        +esc((PLAYERS[b.atk_pid]||{}).name||"?")+" "+fmt(b.atk_troops)+" vs "+fmt(b.def_troops)+" "+esc((PLAYERS[b.def_pid]||{}).name||"?")+'</span></div>';
+    }
+    h+='</div>';
+    if(hasCol)h+='<div class="pfoot">可在「殖民」页购买此地；须与你的领土相邻或有己方驻军</div>';
+    if(hasWar)h+='<div class="pfoot">宣战、通牒、求购请见「军事」「外交」页</div>';
+  }else if(PANEL_CAT==="action"&&mineR){
     h+='<div class="dipGroup"><div class="sec">行动</div>';
     if(!mineR.conquest){
       const cap=Math.max(0,Math.floor(mineR.pop*0.2-mineR.recruited));
@@ -2918,10 +2959,9 @@ function renderPanel(){
         +'<div style="width:100%"><button class="ghost" onclick="act(\'set_mil\',{region:'+SEL+',public:'+(mineR.public_mil?"false":"true")+'})">'
         +(mineR.public_mil?"隐藏该地驻军情报":"公开该地驻军情报")+'</button></div></div>';
     }
-    h+='</div>';
-    // ---- 设施「建造/管理」双 Tab（iOS Segmented Control） ----
-    // 建造=未建设施按分类分组；管理=已建成/建造中；空地只显示建造、建满只显示管理，两态自动切换
-    const myMoney=MY&&MY.me?MY.me.money:0;
+    h+='</div>'+mvFoot;
+  }else if(PANEL_CAT==="build"&&mineR){
+    // 设施「建造/管理」双 Tab（iOS Segmented Control）；空地只显示建造、建满只显示管理，两态自动切换
     const hasBuildable=Object.keys(BLD).some(k=>(mineR.b[k]||0)<BLD[k].max&&!mineR.queue.some(q=>q.type===k));
     const hasManaged=mineR.queue.length>0||Object.keys(mineR.b).some(k=>mineR.b[k]>0);
     if(PANEL_TAB_SEL!==SEL){
@@ -2938,23 +2978,7 @@ function renderPanel(){
         +'</div>';
     }
     h+=(PANEL_BTAB==="build")?panelBuildHTML(mineR,myMoney):panelManageHTML(mineR,myMoney);
-    // ---- 外交 ----
-    h+='<div class="dipGroup"><div class="sec">外交</div>'
-      +'<div class="dipRow"><button onclick="openDipForm({type:\'trade\',giveRegion:'+SEL+',giveSrc:'+SEL+'})">📜 提案（出此地 / 此地驻军）</button></div></div>';
-    if(MOVE_MODE&&MOVE_MODE.from===SEL){
-      h+='<div class="pfoot" style="color:var(--red)">点击地图上的目的地出兵（陆83/海166km/s · 跨海须出发地已建港口，右键取消）</div>';
-    }
-  }else if(opid==null){
-    // ---- 殖民 ----
-    const price=Math.round(rg.a*(MY&&MY.colonize_price||1));
-    const myMoney=MY&&MY.me?MY.me.money:0;
-    h+='<div class="dipGroup"><div class="sec">殖民</div>'
-      +'<div class="dipRow"><span class="name">殖民价</span><span class="pval">'+fmt(price)+' 元 · '+(MY&&MY.colonize_price||1)+'元/km² · 附带 2人/km²</span>'
-      +'<div style="width:100%"><button onclick="colonizeSel()"'+(myMoney<price?" disabled":"")+'>购买 / 殖民</button>'
-      +(myMoney<price?'<span class="dim">资金不足（现有 '+fmt(myMoney)+' 元）</span>':"")+'</div></div></div>'
-      +'<div class="pfoot">须与你的领土相邻或有己方驻军</div>';
-  }else if(opid!==MY_PID){
-    // ---- 军事 ----
+  }else if(PANEL_CAT==="war"&&hasWar){
     h+='<div class="dipGroup"><div class="sec">军事</div>';
     if(DIP_TREATIES.wars&&DIP_TREATIES.wars.indexOf(opid)>=0){
       h+='<div class="dipRow"><span class="name" style="color:var(--red)">⚔ 交战中</span>'
@@ -2968,13 +2992,31 @@ function renderPanel(){
       h+='<div class="dipRow"><span class="name">状态</span><span class="pval">该玩家已出局</span></div>';
     }
     h+='</div>';
-    // ---- 外交 ----
-    h+='<div class="dipGroup"><div class="sec">外交</div>'
-      +'<div class="dipRow"><button onclick="openDipForm({type:\'trade\',wantRegion:'+SEL+',to:\''+opid+'\'})">📜 提案（求购此地）</button>'
-      +'<button class="ghost" onclick="quickPassage(\''+opid+'\')">🕊 请求借道</button></div></div>'
-      +'<div class="pfoot">从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
+  }else if(PANEL_CAT==="dip"){
+    if(mineR){
+      h+='<div class="dipGroup"><div class="sec">外交</div>'
+        +'<div class="dipRow"><button onclick="openDipForm({type:\'trade\',giveRegion:'+SEL+',giveSrc:'+SEL+'})">📜 提案（出此地 / 此地驻军）</button></div></div>'
+        +'<div class="pfoot">以该地或其驻军为筹码，向其他玩家发起交易提案</div>';
+    }else if(hasWar){
+      h+='<div class="dipGroup"><div class="sec">外交</div>'
+        +'<div class="dipRow"><button onclick="openDipForm({type:\'trade\',wantRegion:'+SEL+',to:\''+opid+'\'})">📜 提案（求购此地）</button>'
+        +'<button class="ghost" onclick="quickPassage(\''+opid+'\')">🕊 请求借道</button></div></div>'
+        +'<div class="pfoot">从相邻己方驻军出兵进攻，胜利继承全部设施与人口</div>';
+    }else{
+      h+='<div class="dim" style="margin:8px 0">此地暂无可执行的外交操作</div>';
+    }
+  }else if(PANEL_CAT==="col"&&hasCol){
+    const price=Math.round(rg.a*(MY&&MY.colonize_price||1));
+    h+='<div class="dipGroup"><div class="sec">殖民</div>'
+      +'<div class="dipRow"><span class="name">殖民价</span><span class="pval">'+fmt(price)+' 元 · '+(MY&&MY.colonize_price||1)+'元/km² · 附带 2人/km²</span>'
+      +'<div style="width:100%"><button onclick="colonizeSel()"'+(myMoney<price?" disabled":"")+'>购买 / 殖民</button>'
+      +(myMoney<price?'<span class="dim">资金不足（现有 '+fmt(myMoney)+' 元）</span>':"")+'</div></div></div>'
+      +'<div class="pfoot">须与你的领土相邻或有己方驻军</div>';
+  }else{
+    h+='<div class="dim" style="margin:8px 0">暂无可执行的操作</div>';
   }
-  setHTMLIfChanged(p,h);p.style.display="block";
+  h+='</div>';
+  setHTMLIfChanged(p,h);p.style.display="flex";
 }
 // ---------- 启动 ----------
 window.addEventListener("error",e=>{

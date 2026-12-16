@@ -2,7 +2,7 @@
 # 自动推送双远端（origin=GitHub，hf=HuggingFace Spaces）
 # 2026-12 起改用 Steam++(Watt Toolkit) 的 GitHub 加速（hosts 模式，秒开），
 # 不再启动 v2rayN。git 走直连（覆盖全局 proxy 配置，由 Steam++ hosts 接管解析）。
-set -u
+set -u -o pipefail
 cd "$(dirname "$0")"
 
 # 找到已安装的 Steam++（新版叫 Watt Toolkit）
@@ -33,11 +33,13 @@ else
   exit 1
 fi
 
+# hf 走 HTTPS（凭据库已存 token）；需在 Steam++ 里勾选「HuggingFace」加速，
+# 否则 /etc/hosts 指向本机加速器会返回 406
 echo "[auto_push] 推送 hf (HuggingFace Spaces)..."
 if $GIT push hf main 2>&1 | tail -2; then
   echo "[auto_push] hf OK"
 else
-  echo "[auto_push] hf 推送失败（SSH 走 22/443，Steam++ 若不含 HF 加速需单独处理）" >&2
+  echo "[auto_push] hf 推送失败：请在 Steam++ 勾选「HuggingFace」加速并重启加速后重试" >&2
   exit 1
 fi
 
