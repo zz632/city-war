@@ -1598,7 +1598,7 @@ let WB,WF,WROFF,WC,WB2,WF2,WROFF2,WC2,WF3,WROFF3,WC3,RB,RF,RC,RW1,RB2,RF2,RC2,RW
 let ATAI=-1;
 let DATAV="0b151c46a52757b6ea65c6bb99aeb3e5.r2"; // .r2：历史上 DATAV 更新时旧版二进制仍在线上，部分客户端缓存了 78°N/85°N 投影不一致的旧数据（整体偏移一个 Y_SHIFT），追加后缀强制全部重新下载
 let WATERV="a684fa86757ab29552e6ef9131aa4a0d.r2";
-const SNAPV=4; // 快照渲染版本：底图样式/投影变更时 +1 使缓存失效（4：升多级精度架构并强制重建，清掉历史版本可能产出的整体下移错位快照）
+const SNAPV=5; // 快照渲染版本：底图样式/投影变更时 +1 使缓存失效（5：数据帧自检修复可能产出的整体下移错位快照，强制重建）
 function isGz(b){try{const u=new Uint8Array(b,0,2);return u[0]===0x1f&&u[1]===0x8b}catch(e){return false}}
 async function gunzip(b){const ds=new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"));return await new Response(ds).arrayBuffer()}
 function idbOpen(){
@@ -1770,9 +1770,17 @@ async function loadData(){
     const p=meta.meta[i];
     if(p.gn==="南极洲")ATAI=i;
   }
-  for(let k=1;k<C.length;k+=2)C[k]+=Y_SHIFT;
-  for(let k=1;k<C2.length;k+=2)C2[k]+=Y_SHIFT;
-  for(let i=0;i<nf;i++){BOX[i*4+1]+=Y_SHIFT;BOX[i*4+3]+=Y_SHIFT}
+  // 数据帧自检：老约定数据 y=0 对应 78°N（北极群岛越界为负值），需 +Y_SHIFT 平移到 85°N 视图原点；
+  // 若数据本身已是 85°N 帧（无负 y），再叠加平移会整图下移一个 Y_SHIFT——
+  // 症状：南回归线以南被切断、北极多出一片空海（线上错位 bug 的自愈方案）
+  let minC=Infinity;
+  for(let k=1;k<C.length;k+=2)if(C[k]<minC)minC=C[k];
+  const NEED_SHIFT=minC<-5;
+  if(NEED_SHIFT){
+    for(let k=1;k<C.length;k+=2)C[k]+=Y_SHIFT;
+    for(let k=1;k<C2.length;k+=2)C2[k]+=Y_SHIFT;
+    for(let i=0;i<nf;i++){BOX[i*4+1]+=Y_SHIFT;BOX[i*4+3]+=Y_SHIFT}
+  }
   if(wbuf){
     try{
       const wd=new DataView(wbuf);
@@ -1800,14 +1808,16 @@ async function loadData(){
       RF2=new Int32Array(rbuf,nriv2*16,nriv2+1);
       RC2=new Float32Array(rbuf,nriv2*16+(nriv2+1)*4,wm.rivpts2*2);
       RW2=new Uint8Array(rbuf,nriv2*16+(nriv2+1)*4+wm.rivpts2*8,nriv2);
-      for(let k=1;k<WC.length;k+=2)WC[k]+=Y_SHIFT;
-      for(let k=1;k<WC2.length;k+=2)WC2[k]+=Y_SHIFT;
-      for(let k=1;k<RC.length;k+=2)RC[k]+=Y_SHIFT;
-      for(let k=1;k<RC2.length;k+=2)RC2[k]+=Y_SHIFT;
-      for(let i=0;i<nl;i++){WB[i*4+1]+=Y_SHIFT;WB[i*4+3]+=Y_SHIFT}
-      for(let i=0;i<wm.nl2;i++){WB2[i*4+1]+=Y_SHIFT;WB2[i*4+3]+=Y_SHIFT}
-      for(let i=0;i<nriv;i++){RB[i*4+1]+=Y_SHIFT;RB[i*4+3]+=Y_SHIFT}
-      for(let i=0;i<nriv2;i++){RB2[i*4+1]+=Y_SHIFT;RB2[i*4+3]+=Y_SHIFT}
+      if(NEED_SHIFT){
+        for(let k=1;k<WC.length;k+=2)WC[k]+=Y_SHIFT;
+        for(let k=1;k<WC2.length;k+=2)WC2[k]+=Y_SHIFT;
+        for(let k=1;k<RC.length;k+=2)RC[k]+=Y_SHIFT;
+        for(let k=1;k<RC2.length;k+=2)RC2[k]+=Y_SHIFT;
+        for(let i=0;i<nl;i++){WB[i*4+1]+=Y_SHIFT;WB[i*4+3]+=Y_SHIFT}
+        for(let i=0;i<wm.nl2;i++){WB2[i*4+1]+=Y_SHIFT;WB2[i*4+3]+=Y_SHIFT}
+        for(let i=0;i<nriv;i++){RB[i*4+1]+=Y_SHIFT;RB[i*4+3]+=Y_SHIFT}
+        for(let i=0;i<nriv2;i++){RB2[i*4+1]+=Y_SHIFT;RB2[i*4+3]+=Y_SHIFT}
+      }
     }catch(e){ console.warn("水体数据解析失败",e); }
   }
 }
@@ -1953,7 +1963,7 @@ function pick(lon,lat){
   return -1;
 }
 // ---------- 视图 ----------
-let scale=1,ox=0,oy=0,hovI=-1,pend=false,OX=0,hovOX=0;
+let scale=1,ox=0,oy=0,hovI=-1,pend=false,OX=0;
 let BOOT_DONE=false; // 加载完成后才显示比例尺等装饰元素
 let lastFine=null,lastFS={scale:0,ox:0,oy:0};
 function fit(){
@@ -2423,9 +2433,10 @@ function drawOverlay(){
       ctx.setLineDash([]);
     }
   }
-  // hover
+  // hover：与选中框一致遍历所有可见世界副本。旧实现用 hovOX（悬停瞬间捕获的偏移），
+  // 缩放/拖动后不更新——横向冻结、缩放时高亮横向漂移（阴影往右跑）的根因
   if(hovI>=0&&hovI!==SEL&&REG[hovI]){
-    for(const oxOff of [hovOX]){
+    for(const oxOff of copiesVisible()){
       OX=oxOff;FRr=sFR;ROFFr=sRO;Cr=sC;
       ctx.fillStyle=HOV;
       strokePoly(hovI);ctx.fill();
@@ -2564,7 +2575,6 @@ cv.addEventListener("mousemove",e=>{
   if(drag){ox+=e.clientX-sx0;oy+=e.clientY-sy0;sx0=e.clientX;sy0=e.clientY;clampView();interact();return}
   const {i,clientX,clientY}=evRegion(e);
   if(i>=0&&REG[i]){
-    hovOX=ox+Math.floor((clientX-ox)/(W*scale))*(W*scale);
     if(i!==hovI){hovI=i;schedule()}
     tip.style.display="block";
     tip.style.left=Math.min(clientX+14,innerWidth-300)+"px";tip.style.top=(clientY+14)+"px";
