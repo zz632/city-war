@@ -4,8 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <title>城池战争 · 地图模式</title>
-<link rel="stylesheet" href="/static/css/glisse.css?v=1">
-<link rel="stylesheet" href="/static/css/apple.css?v=2">
+<link rel="stylesheet" href="/static/css/apple.css?v=3">
 <style>
 html,body{margin:0;height:100%;background:#a6cbe2;overflow:hidden;font-family:var(--font)}
 #cv{display:block;cursor:grab;touch-action:none}
@@ -109,8 +108,8 @@ background:var(--primary);color:#fff;border:none;border-radius:var(--radius-sm);
   #panel .pSide{width:auto;flex-direction:column;align-items:stretch;gap:6px;padding:10px 12px 8px;border-right:none;border-bottom:1px solid var(--border)}
   #panel .pSide h3{margin:0 26px 0 0}
   #panel .pSide .dim{display:none}
-  #panel .pNav{flex-direction:row;overflow-x:auto;overflow-y:hidden}
-  #panel .pNavBtn{flex-shrink:0;padding:6px 10px}
+  #panel .pNav{flex-direction:row;flex-wrap:wrap}
+  #panel .pNavBtn{flex:1 1 auto;padding:8px 10px;min-height:38px;text-align:center;white-space:nowrap}
   #panel .pBody{padding:10px 12px 12px}
   #chatBox{width:auto;right:10px;bottom:calc(46vh + 20px)}
 }
@@ -406,6 +405,14 @@ function toast(msg){
 }
 function esc(s){return String(s||"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
 function fmt(n){return Math.round(n).toLocaleString()}
+// stepper（steppers.md：−/+ 与 field 配对）：按 step 增减并 clamp 到 min/max
+function stepVal(id,d){
+  const el=document.getElementById(id);if(!el)return;
+  const min=el.min!==""?+el.min:-Infinity,max=el.max!==""?+el.max:Infinity;
+  const st=el.step&&+el.step>0?+el.step:1;
+  el.value=Math.min(max,Math.max(min,(+el.value||0)+d*st));
+  el.dispatchEvent(new Event("input",{bubbles:true}));
+}
 
 // ---------- 地块元数据 ----------
 const REG={};
@@ -1501,7 +1508,7 @@ const TECHS=[
   {id:"navigation",  name:"领航术",    icon:"🧭",br:"col",req:[],            cost:8000, t:120,eff:"殖民价 -15%",real:"远洋航海技术降低海外扩张成本"},
   {id:"governor",    name:"殖民总督府",icon:"🎪",br:"col",req:["navigation"],cost:14000,t:150,eff:"殖民价 -20%",real:"殖民地行政体系：统治成本摊薄"},
   {id:"immigration", name:"移民政策",  icon:"🛳️",br:"col",req:["governor"],  cost:18000,t:180,eff:"人口增速 +25%",real:"鼓励移民垦殖，人口快速增长"},
-  {id:"overseas",    name:"海外领",    icon:"🌍",br:"col",req:["governor"],  cost:18000,t:180,eff:"殖民速度 +50%",real:"海外领地体系：扩张速度大幅提升"},
+  {id:"overseas",    name:"海外领",    icon:"🌍",br:"col",req:["governor"],  cost:18000,t:180,eff:"殖民价 -15%",real:"海外领地体系：殖民成本大幅下降"},
   {id:"charter",     name:"帝国宪章",  icon:"👑",br:"col",req:["immigration","overseas"],cost:26000,t:200,eff:"殖民价 -10% · 收入 +5%",real:"帝国法统整合本土与海外领：扩张与财政双赢"},
 ];
 const FOCUSES=[
@@ -1509,7 +1516,7 @@ const FOCUSES=[
   {id:"mobilization",name:"总动员",    icon:"📢",br:"pol",req:["war_economy"],cost:10000,t:240,eff:"民兵比例 +4%",real:"全国总动员令：民兵比例扩大"},
   {id:"nat_hero",    name:"国家英雄",  icon:"🏅",br:"pol",req:["mobilization"],cost:14000,t:300,eff:"攻击 +5% · 防守 +5%",real:"塑造战争英雄符号，全军士气攻防兼备"},
   {id:"patriotism",  name:"爱国主义",  icon:"🎖️",br:"pol",req:["nat_hero"],   cost:18000,t:360,eff:"民兵 +2% · 攻击 +3%",real:"国家认同凝聚民兵并鼓舞攻击"},
-  {id:"fleet_plan",  name:"舰队规划",  icon:"⚓",br:"exp",req:[],             cost:6000, t:180,eff:"殖民速度 +40%",real:"海军造舰计划支撑快速海外扩张"},
+  {id:"fleet_plan",  name:"舰队规划",  icon:"⚓",br:"exp",req:[],             cost:6000, t:180,eff:"殖民价 -20%",real:"海军造舰计划：殖民成本大幅下降"},
   {id:"gunboat",     name:"枪炮外交",  icon:"🔫",br:"exp",req:["fleet_plan"], cost:10000,t:240,eff:"宣战冷却 -50%",real:"炮舰政策：以武力为后盾，宣战更无顾忌"},
   {id:"blitz",       name:"闪电战",    icon:"⚡",br:"exp",req:["gunboat"],    cost:14000,t:300,eff:"行军速度 +25%",real:"装甲集群突袭学说：行军速度大幅提升"},
   {id:"imperialism", name:"帝国主义",  icon:"🗡️",br:"exp",req:["blitz"],      cost:18000,t:360,eff:"殖民价 -25%",real:"帝国扩张政策：殖民成本大幅下降"},
@@ -2514,9 +2521,67 @@ function draw(){
     if(!viewChanged){
       // 视图未变（每秒增量广播触发的重绘）：直接复用上帧底图，仅覆盖层重绘，消除周期性卡顿
       ctx.drawImage(lastFine,0,0,vw,vh);baseLev=0;
-    }else if(!fine&&lastFine&&lastFS.scale>0&&dx<=0.5&&dx+vw*f>=vw-0.5){
-      // 交互期缩放/平移：按最近的世界副本贴上缓存底图（缓存覆盖不足时才全量重绘）
-      ctx.drawImage(lastFine,dx,oy-lastFS.oy*f,vw*f,vh*f);baseLev=0;
+    }else if(!fine&&lastFine&&lastFS.scale>0){
+      // 交互期缩放/平移：贴上一帧精版底图（缩放按比例拉伸、横向按世界副本对齐），
+      // 只对缓存未覆盖的边缘条带增量补画——修缩放/拖动每帧全量几何重绘的卡顿
+      const dy=oy-lastFS.oy*f;
+      const ivSub=(g0,g1,a,b)=>{ // [g0,g1] 减去 [a,b]
+        if(b<=g0||a>=g1)return[[g0,g1]];
+        const r=[];
+        if(a>g0)r.push([g0,Math.min(a,g1)]);
+        if(b<g1)r.push([Math.max(b,g0),g1]);
+        return r;
+      };
+      let gaps=[[0,vw]],vgaps=[[0,vh]];
+      const kk0=Math.floor((0-dx)/ws)-1,kk1=Math.floor((vw-dx)/ws)+1;
+      for(let k=kk0;k<=kk1&&gaps.length;k++){
+        const a=dx+k*ws,b=a+vw*f,ng=[];
+        for(const g of gaps)ng.push(...ivSub(g[0],g[1],a,b));
+        gaps=ng;
+      }
+      {const a=Math.max(0,dy),b=Math.min(vh,dy+vh*f),ng=[];
+       for(const g of vgaps)ng.push(...ivSub(g[0],g[1],a,b));
+       vgaps=ng;}
+      ctx.drawImage(lastFine,dx,dy,vw*f,vh*f);
+      if(gaps.length||vgaps.length){
+        // 条带补画：与全量重绘同档选级，覆盖层同档避免边界错位
+        baseLev=(scale>=MID_FINE_ZOOM)?0:(scale>=MID_ZOOM&&MID_READY?1:2);
+        const useMid=baseLev===1;
+        FRr=baseLev===0?FR:(useMid?FR3:FR2);
+        ROFFr=baseLev===0?ROFF:(useMid?ROFF3:ROFF2);
+        Cr=baseLev===0?C:(useMid?C3:C2);
+        const hc=[]; // 横向被缓存覆盖段与视口的交集
+        for(let k=kk0;k<=kk1;k++){
+          const a=Math.max(0,dx+k*ws),b=Math.min(vw,dx+k*ws+vw*f);
+          if(a<b)hc.push([a,b]);
+        }
+        const rects=[];
+        for(const g of gaps)rects.push([g[0],g[1],0,vh]);
+        for(const h of hc)for(const g of vgaps)rects.push([h[0],h[1],g[0],g[1]]);
+        for(const r of rects){
+          const ka=Math.floor((r[0]-ox)/ws),kb=Math.floor((r[2]-ox)/ws);
+          for(let k=ka;k<=kb;k++){
+            OX=ox+k*ws;
+            const wx0=(r[0]-OX)/scale,wx1=(r[1]-OX)/scale,wy0=(r[2]-oy)/scale,wy1=(r[3]-oy)/scale;
+            let cand=null;
+            if(baseLev===0){
+              const gx0=Math.floor((wx0/W*360+180)/CS)-1,gx1=Math.floor((wx1/W*360+180)/CS)+1;
+              const gy0=Math.floor((wy0/H*360+180)/CS)-1,gy1=Math.floor((wy1/H*360+180)/CS)+1;
+              const seen=new Set();
+              for(let x=gx0;x<=gx1;x++)for(let y=gy0;y<=gy1;y++){
+                const xx=((x%180)+180)%180;
+                const arr=GRD.get(xx+":"+y);if(arr)for(const i of arr)seen.add(i);
+              }
+              for(const i of BIG)seen.add(i);
+              cand=seen;
+            }
+            try{
+              drawLand(cand,wx0,wx1,wy0,wy1);
+              drawWater(baseLev,wx0,wx1,wy0,wy1);
+            }catch(e){}
+          }
+        }
+      }else baseLev=0;
     }else{
       // 几何重绘：静止=精版；交互期按缩放选档（≥6 视口只剩零星地块直接精版，≥2 中版，否则粗版），覆盖层同步同档避免边界错位
       baseLev=fine?0:(scale>=MID_FINE_ZOOM?0:(scale>=MID_ZOOM&&MID_READY?1:2));
@@ -2893,7 +2958,7 @@ function renderPanel(){
     const st=(MY&&MY.mine&&MY.mine[PEND_SEND.from])?MY.mine[PEND_SEND.from].troops:0;
     h+='<div class="pAlert">⚔ 向 <b>'+esc(rg.n)+'</b> 出兵（出发地驻军 '+fmt(st)+'）</div>'
       +'<div class="dipGroup"><div class="dipRow">'
-      +'<input id="sendCount" type="number" min="1" max="'+st+'" value="'+st+'" style="width:80px">'
+      +'<div class="step"><button type="button" onclick="stepVal(\'sendCount\',-100)">−</button><input id="sendCount" type="number" min="1" max="'+st+'" value="'+st+'"><button type="button" onclick="stepVal(\'sendCount\',100)">+</button></div>'
       +'<button onclick="confirmSend()">确认出兵</button>'
       +'<button class="ghost" onclick="cancelMoveMode()">取消</button></div></div>';
   }
@@ -2944,14 +3009,14 @@ function renderPanel(){
       const bl=mineR.b.barracks||0;
       const price=bl?(1-BLD.barracks.rd[bl-1]):1;
       h+='<div class="dipRow"><span class="name">征兵</span><span class="pval">还可征 '+fmt(cap)+' · '+price+'元/人'+(bl?" · 兵营折扣":"")+'</span>'
-        +'<div style="width:100%"><input id="recruitCount" type="number" min="1" max="'+cap+'" value="'+Math.min(cap,1000)+'">'
+        +'<div style="width:100%"><div class="step"><button type="button" onclick="stepVal(\'recruitCount\',-1)">−</button><input id="recruitCount" type="number" min="1" max="'+cap+'" step="100" value="'+Math.min(cap,1000)+'"><button type="button" onclick="stepVal(\'recruitCount\',1)">+</button></div>'
         +'<button onclick="recruitSel()"'+(cap<1?" disabled":"")+'>征兵</button>'
         +'<span class="dim">≤该地人口20%</span></div></div>';
     }
     if(mineR.troops>0){
       h+='<div class="dipRow"><span class="name">出兵 / 解散</span><span class="pval">驻军 '+fmt(mineR.troops)+'</span>'
         +'<div style="width:100%"><button onclick="MOVE_MODE={from:'+SEL+'};renderPanel()">⚔ 出兵（点击地图选目的地）</button>'
-        +'<input id="disbandCount" type="number" min="1" max="'+mineR.troops+'" value="'+mineR.troops+'" style="width:80px">'
+        +'<div class="step"><button type="button" onclick="stepVal(\'disbandCount\',-1)">−</button><input id="disbandCount" type="number" min="1" max="'+mineR.troops+'" step="100" value="'+mineR.troops+'"><button type="button" onclick="stepVal(\'disbandCount\',1)">+</button></div>'
         +'<button class="ghost" onclick="disbandSel()">解散（不返钱）</button></div></div>';
     }
     if(mineR.owner===MY_PID){

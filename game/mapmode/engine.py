@@ -94,7 +94,7 @@ MILITIA_AVAIL_FLOOR = 0.25                   # 恢复期民兵保底比例（防
 # 国策树（12 节点，3 分支×4 线性）：需先建行政院解锁；同时只能推进一个国策，倒计时完成永久生效；
 #   固定时长（无建筑速度修正，现实语义：官僚体系统筹国策推进），费用为政治/行政开支量级（比科技便宜）。
 # fx 为效果键值（加法叠加，聚合见 _tree_fx），键 → 接入点：
-#   income→_income_mult · colonize_price→_colonize_price · colonize_speed→colonize 冷却 · march→_speed_at
+#   income→_income_mult · colonize_price→_colonize_price · march→_speed_at
 #   recruit_disc→recruit · factory→_region_income_per_sec(工厂加成乘算) · militia_add→_start_battle 民兵
 #   pop_growth→_pop_growth_mult · atk→_combat_bonus · def→_resolve_battle_tick 守方减伤
 #   ally_atk→_resolve_battle_tick 攻方（与盟友共同作战时） · war_cd_mult→declare_war 冷却
@@ -144,7 +144,7 @@ TECH_TREE = {
                      'fx': {'pop_growth': 0.25}, 'real': '鼓励移民垦殖，人口快速增长'},
     'overseas':     {'name': '海外领',     'icon': '🌍', 'br': 'col', 'req': ['governor'],
                      'cost': 18000, 't': 180,
-                     'fx': {'colonize_speed': 0.50}, 'real': '海外领地体系：扩张速度大幅提升'},
+                     'fx': {'colonize_price': 0.15}, 'real': '海外领地体系：殖民成本大幅下降'},
     'charter':      {'name': '帝国宪章',   'icon': '👑', 'br': 'col', 'req': ['immigration', 'overseas'],
                      'cost': 26000, 't': 200,
                      'fx': {'colonize_price': 0.10, 'income': 0.05}, 'real': '帝国法统整合本土与海外领：扩张与财政双赢'},
@@ -166,7 +166,7 @@ FOCUS_TREE = {
     # 🚩 扩张分支（炮舰外交路线）
     'fleet_plan':   {'name': '舰队规划',   'icon': '⚓', 'br': 'exp', 'req': [],
                      'cost': 6000,  't': 180,
-                     'fx': {'colonize_speed': 0.40}, 'real': '海军造舰计划支撑快速海外扩张'},
+                     'fx': {'colonize_price': 0.20}, 'real': '海军造舰计划：殖民成本大幅下降'},
     'gunboat':      {'name': '枪炮外交',   'icon': '🔫', 'br': 'exp', 'req': ['fleet_plan'],
                      'cost': 10000, 't': 240,
                      'fx': {'war_cd_mult': -0.50}, 'real': '炮舰政策：以武力为后盾，宣战更无顾忌（宣战冷却减半）'},
@@ -190,12 +190,11 @@ FOCUS_TREE = {
                      'cost': 18000, 't': 360,
                      'fx': {'dip_free_count': 1}, 'real': '公认大国话语权：外交免冷却次数再 +1'},
 }
-# ---- 冷却机制（S10 新引入，供国策修正；现实语义：国家行动的国际/行政节奏限制） ----
-COLONIZE_CD_SECS = 20                        # 殖民冷却（基础秒）；殖民速度 +X% → 冷却 ÷ (1+X%)，接入 colonize()
+# ---- 冷却机制（供国策修正；现实语义：国家行动的国际/行政节奏限制） ----
 WAR_CD_SECS = 120                            # 宣战冷却（基础秒）；枪炮外交 ×0.5，接入 declare_war()
 DIP_CD_SECS = 30                             # 外交提案冷却（基础秒）；免冷却次数 = 树状态 dip_free，接入 dip_propose()
 
-SNAPSHOT_VER = 3                             # 快照版本号（v3：新增 trees / war_cd / dip_cd / col_cd；v2 及更早无树字段 = 空树恢复）
+SNAPSHOT_VER = 3                             # 快照版本号（v3：新增 trees / war_cd / dip_cd；v2 及更早无树字段 = 空树恢复）
 
 # 战斗公式（P1/P2/P3 已定稿）：防御减伤型——守方堡垒减少每秒损失，
 # 研究院提升输出；慢速损耗，均势约 60 秒分胜负
@@ -322,8 +321,7 @@ class MapGame:
         # ---- 科技树 / 国策树（S10）：pid(str) -> 树状态（倒计时用引擎时钟 self.sec，暂停自然冻结） ----
         self.tree = {}          # pid -> {'techs_done':[], 'tech_prog':{id,end_at,total}|None,
                                 #        'focus_done':[], 'focus_prog':{...}|None, 'dip_free':int}
-        # 行动冷却（对局秒 self.sec 为基准，暂停冻结）：殖民速度/枪炮外交/万国公报等国策的修正对象
-        self.col_cd = {}        # pid -> 殖民冷却截止对局秒
+        # 行动冷却（对局秒 self.sec 为基准，暂停冻结）：枪炮外交/万国公报等国策的修正对象
         self.war_cd = {}        # pid -> 宣战冷却截止对局秒
         self.dip_cd = {}        # pid -> 外交提案冷却截止对局秒（免冷却次数存于 tree.dip_free）
 
@@ -760,16 +758,10 @@ class MapGame:
             near = any(mdata.adjacent(own, region_i) for own in self._player_regions(pid))
             if not near and not has_garrison:
                 return False, '只能殖民相邻或军队已到达的无人土地'
-            # 殖民冷却（S10 新机制，科技「海外领/舰队规划」殖民速度的修正对象）：
-            # 冷却 = 基础 20 秒 ÷ (1 + 殖民速度加成)，暂停时随引擎时钟冻结
-            until = self.col_cd.get(str(pid), 0)
-            if self.sec < until:
-                return False, '殖民冷却中（剩 %d 秒）' % int(until - self.sec)
             price = self._colonize_price(pid, meta['a'])
             if p.money < price:
                 return False, '资金不足（需 %d 元）' % int(price)
             p.money -= price
-            self.col_cd[str(pid)] = self.sec + COLONIZE_CD_SECS / (1.0 + self._fx(pid, 'colonize_speed'))
             if r:
                 r['owner'] = pid
                 r['conquest'] = False
@@ -1322,7 +1314,6 @@ class MapGame:
                                     'focus_prog': dict(st['focus_prog']) if st.get('focus_prog') else None,
                                     'dip_free': int(st.get('dip_free', 0))}
                           for sp, st in self.tree.items()},
-                'col_cd': {str(k): float(v) for k, v in self.col_cd.items()},
                 'war_cd': {str(k): float(v) for k, v in self.war_cd.items()},
                 'dip_cd': {str(k): float(v) for k, v in self.dip_cd.items()},
             }
@@ -1399,7 +1390,6 @@ class MapGame:
                             'focus_prog': dict(st['focus_prog']) if st.get('focus_prog') else None,
                             'dip_free': int(st.get('dip_free', 0))}
                   for sp, st in snap.get('trees', {}).items()}
-        g.col_cd = {str(k): float(v) for k, v in snap.get('col_cd', {}).items()}
         g.war_cd = {str(k): float(v) for k, v in snap.get('war_cd', {}).items()}
         g.dip_cd = {str(k): float(v) for k, v in snap.get('dip_cd', {}).items()}
         return g

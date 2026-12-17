@@ -1,12 +1,16 @@
 /* =========================================================
    apple.css — 设计令牌层（全站共享，所有页面在自身样式之后/之前引入均可）
-   材质层：glisse.css（glisse v1.0.2 官方样式表，Liquid Glass 材质与 --lg-* 令牌的唯一来源，
-           引入顺序必须 glisse.css → apple.css → 各页样式，与 glisse 规范一致）
+   材质层：本文件自带 Liquid Glass web 实现，数值照搬 apple-design skill
+           references/hig/liquid-glass.md › Cross-platform translation：
+           regular 玻璃 blur 20-40px（取 24px）+ saturate 1.2-1.5（取 1.4），
+           填充 60-80% 不透明度（浅色白 / 深色黑），发丝高光边；
+           clear 玻璃 blur 8-16px（取 12px），填充 20-40%（取 30%）。
    其余规范依据：Apple HIG color.md / typography.md / dark-mode.md / accessibility.md
    - 浅色/深色双外观：跟随系统 prefers-color-scheme（不做 App 级切换开关）
    - 语义化动态色：颜色按用途命名，同一颜色不表达两种含义
    - 字体：SF Pro / PingFang SC 系统栈；正文 ≥17px（移动端默认），最小 11px
-   - 材质（毛玻璃）：仅用于悬浮功能层（导航/toast/弹窗遮罩），内容层不使用
+   - 层级纪律（materials.md）：玻璃仅用于悬浮功能层（导航/工具条/弹窗），
+     内容层（卡片/列表行）用标准材质实心面，不用玻璃
    - 用户自定义背景（settings.js 动态主题）通过覆盖同名变量继续生效
    ========================================================= */
 
@@ -30,7 +34,7 @@
 
     /* ---- 语义色（浅色 = iOS 系统色板） ---- */
     --bg: #F2F2F7;                       /* systemGroupedBackground */
-    --surface: var(--lg-surface);        /* 玻璃面（glisse sheet/surface 令牌） */
+    --surface: #FFFFFF;                  /* 内容层卡片：标准材质实心面（iOS systemBackground） */
     --surface-hover: rgba(120,120,128,0.08);   /* systemGray5 @ fill */
     --surface-active: rgba(120,120,128,0.12);  /* systemGray4 @ fill */
     --fill-quaternary: rgba(120,120,128,0.18);
@@ -68,14 +72,17 @@
     --shadow-lg: 0 8px 28px rgba(0,0,0,0.12), 0 0 1px rgba(0,0,0,0.10);
     --shadow-xl: 0 16px 48px rgba(0,0,0,0.18), 0 0 1px rgba(0,0,0,0.12);
 
-    /* ---- 材质：Liquid Glass（数值全部取自 glisse.css 令牌，不自行调参） ----
-       glisse 的玻璃 finish 管线：blur + brightness + saturate；
-       --lg-blur 默认取 regular 玻璃的 16px（glisse styles.css data-variant="regular"） */
-    --material-bar: var(--lg-glass);               /* 导航/工具条玻璃 */
-    --material-bar-dark: rgb(40 40 40 / 0.62);     /* 常暗玻璃（灵动岛/横幅，两种外观下都偏暗），取 glisse 暗色 --lg-glass */
+    /* ---- 材质：Liquid Glass（数值照搬 apple-design skill liquid-glass.md › Cross-platform translation） ----
+       glass 管线：backdrop blur + saturate；blur(saturate 顺序与 skill 示例一致） */
+    --glass-blur: 24px;                            /* regular 20-40px 取 24 */
+    --glass-sat: 1.4;                              /* saturate 1.2-1.5 取 1.4 */
+    --material-bar: rgba(255,255,255,0.72);        /* regular 填充 60-80%，浅色取白 72% */
+    --material-bar-dark: rgb(40 40 40 / 0.62);     /* 常暗玻璃（灵动岛/横幅），glisse 时代沿用的暗填充 */
+    --material-clear: rgba(255,255,255,0.30);      /* clear 填充 20-40% 取 30%（仅悬浮于富媒体时用） */
     --material-overlay: rgba(0,0,0,0.35);          /* 弹窗遮罩 */
-    --material-blur: blur(var(--lg-blur, 16px)) var(--lg-filter, brightness(1) saturate(1.5));
-    --material-blur-soft: blur(var(--lg-blur, 8px));
+    --material-blur: blur(24px) saturate(1.4);     /* regular */
+    --material-blur-soft: blur(12px);              /* clear 8-16px 取 12 */
+    --glass-rim: inset 0 0 0 1px rgba(255,255,255,0.35); /* 发丝高光边 */
 
     /* ---- 动效 ---- */
     --transition: .22s cubic-bezier(.25,.1,.25,1);
@@ -88,7 +95,7 @@
 @media (prefers-color-scheme: dark) {
     :root {
         --bg: #000000;                            /* systemGroupedBackground */
-        --surface: var(--lg-surface);             /* 玻璃面（glisse 暗色令牌自动切换） */
+        --surface: #1C1C1E;                       /* 内容层卡片：标准材质实心面（iOS secondarySystemBackground 近似） */
         --surface-hover: rgba(120,120,128,0.24);
         --surface-active: rgba(120,120,128,0.32);
         --fill-quaternary: rgba(118,118,128,0.18);
@@ -119,9 +126,11 @@
         --shadow-lg: 0 8px 28px rgba(0,0,0,0.6), 0 0 1px rgba(0,0,0,0.6);
         --shadow-xl: 0 16px 48px rgba(0,0,0,0.7), 0 0 1px rgba(0,0,0,0.6);
 
-        --material-bar: var(--lg-glass);
-        --material-bar-dark: rgb(40 40 40 / 0.62);  /* glisse 暗色 --lg-glass */
+        --material-bar: rgb(28 28 30 / 0.66);     /* regular 填充 60-80%，深色取黑 66% */
+        --material-bar-dark: rgb(40 40 40 / 0.62);
+        --material-clear: rgba(255,255,255,0.22);
         --material-overlay: rgba(0,0,0,0.5);
+        --glass-rim: inset 0 0 0 1px rgba(255,255,255,0.18);
         --focus-ring: 0 0 0 3.5px rgba(10,132,255,0.45);
     }
 }
@@ -194,6 +203,58 @@ body {
 .ainput::placeholder { color: var(--text-tertiary); }
 .ainput:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 3.5px var(--primary-bg); }
 
+/* =========================================================
+   表单控件基座（HIG text-fields.md / entering-data.md / pop-up-buttons.md / steppers.md）
+   全站裸 <input>/<select> 一律替换原生外观；各页自有样式在后续 <style> 中按层叠覆盖
+   ========================================================= */
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=submit]):not([type=button]):not([type=file]),
+select {
+    -webkit-appearance: none; appearance: none;
+    font-family: var(--font); font-size: var(--type-callout);
+    color: var(--text); background: var(--surface);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    outline: none;
+    transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=submit]):not([type=button]):not([type=file]) {
+    padding: 8px 12px;
+}
+input::placeholder { color: var(--text-tertiary); }
+input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=submit]):not([type=button]):not([type=file]):focus-visible,
+select:focus-visible { border-color: var(--primary); box-shadow: 0 0 0 3.5px var(--primary-bg); }
+/* number 去 spinner（entering-data：数量增减用 stepper，不用原生小箭头） */
+input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+input[type=number]::-webkit-outer-spin-button,
+input[type=number]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+/* select 自绘 chevron（pop-up-buttons：菜单式下拉，非原生控件外观） */
+select {
+    padding: 8px 30px 8px 12px;
+    background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='7' viewBox='0 0 12 7'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%238E8E93' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 12px 7px;
+}
+select.field-input, select.ainput { padding-right: 34px; background-position: right 12px center; }
+/* stepper（steppers.md：−/+ 与 field 配对成组） */
+.step {
+    display: inline-flex; align-items: stretch;
+    background: var(--surface);
+    border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+    overflow: hidden; vertical-align: middle;
+}
+.step button {
+    border: none; background: var(--fill-quaternary); color: var(--text);
+    font-family: var(--font); font-size: 17px; font-weight: 600; line-height: 1;
+    width: 34px; min-height: 36px; padding: 0; cursor: pointer;
+    transition: background var(--transition-fast);
+}
+.step button:active { background: var(--surface-active); }
+.step input {
+    border: none; border-radius: 0; box-shadow: none;
+    text-align: center; width: 64px; padding: 6px 4px;
+}
+.step input:focus-visible { border-color: transparent; box-shadow: none; }
+
 /* iOS 开关 */
 .aswitch { position: relative; display: inline-block; width: 51px; height: 31px; flex-shrink: 0; }
 .aswitch input { opacity: 0; width: 0; height: 0; }
@@ -231,6 +292,19 @@ body {
     backdrop-filter: var(--material-blur);
 }
 
+/* .lg-glass 兼容类（原 glisse）：内容层元素按 HIG materials.md 用标准材质实心面，不加玻璃；
+   data-variant="clear" 保留给悬浮于富媒体之上的功能层（toast 等） */
+.lg-glass {
+    background-color: var(--surface);
+    box-shadow: inset 0 0 0 0.5px var(--border), var(--shadow-sm);
+}
+.lg-glass[data-variant="clear"] {
+    background-color: var(--material-clear);
+    -webkit-backdrop-filter: var(--material-blur-soft);
+    backdrop-filter: var(--material-blur-soft);
+    box-shadow: var(--glass-rim), inset 0 0 0 0.5px var(--border), var(--shadow-sm);
+}
+
 /* =========================================================
    无障碍偏好（HIG accessibility.md / motion.md / materials.md）
    ========================================================= */
@@ -243,22 +317,26 @@ body {
 }
 @media (prefers-reduced-transparency: reduce) {
     :root {
-        --surface: #F9F9F9;              /* 玻璃面退化为实心（同 glisse 对 .lg-glass 的处理） */
+        --surface: #F9F9F9;              /* 玻璃面退化为实心 */
         --material-bar: #F9F9F9;
+        --material-clear: #F9F9F9;
         --material-blur: none;
         --material-blur-soft: none;
     }
 }
 @media (prefers-color-scheme: dark) {
     @media (prefers-reduced-transparency: reduce) {
-        :root { --surface: #1E1E1E; --material-bar: #1E1E1E; }
+        :root { --surface: #1E1E1E; --material-bar: #1E1E1E; --material-clear: #1E1E1E; }
     }
 }
 
 /* 触屏设备：降低玻璃模糊半径（backdrop-filter 在大面积/低 GPU 设备上开销高；
-   通过 glisse 的 --lg-blur 令牌调整，改动的是官方令牌而非材质本身） */
+   数值不变、只降半径，材质仍是 skill 规定的 blur+saturate 管线） */
 @media (pointer: coarse) {
-    :root { --lg-blur: 10px; }
+    :root {
+        --material-blur: blur(10px) saturate(1.4);
+        --material-blur-soft: blur(8px);
+    }
 }
 @media (prefers-contrast: more) {
     :root {
