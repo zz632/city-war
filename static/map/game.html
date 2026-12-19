@@ -457,6 +457,8 @@ socket.on("mm_state",d=>{
     if(d.my.sec!==undefined){SERV_SEC=d.my.sec;SERV_SEC_TS=Date.now()}
     if(d.my.tree)applyMyTree(d.my.tree);
   }
+  if(d.armies){ARMIES=d.armies;stampArmies()}
+  if(d.battles)BATTLES=d.battles;
   if(d.picks)applyPicks(d.picks);
   renderPeace();
   renderIsland();refreshTip();renderPanel();
@@ -476,7 +478,7 @@ socket.on("mm_delta",d=>{
     }
     for(const k in INTEL)INTEL[k].ts=0;  // 情报过期
   }
-  if(d.armies)ARMIES=d.armies;
+  if(d.armies){ARMIES=d.armies;stampArmies()}
   if(d.battles)BATTLES=d.battles;
   if(d.phase)PHASE=d.phase;
   if(d.paused!==undefined)PAUSED=!!d.paused;
@@ -576,7 +578,24 @@ function myStats(){
 }
 // 每秒增量广播都会触发 UI 刷新：内容没变就不动 DOM，避免每秒布局重算造成卡顿
 function setHTMLIfChanged(el,h){
-  if(el._lastHtml!==h){el._lastHtml=h;el.innerHTML=h}
+  if(el._lastHtml===h)return;
+  // 周期广播触发的整块重绘会重置表单与滚动：
+  // 先记住面板里正在编辑的输入值/焦点/内容区滚动位置，替换后恢复（修征兵数字被重置、建造后跳顶）
+  const act=document.activeElement, editing=el.contains(act);
+  const vals={};
+  if(editing)el.querySelectorAll("input,textarea,select").forEach(i=>{if(i.id)vals[i.id]=i.value});
+  const bodies=[];
+  if(editing)el.querySelectorAll(".pBody").forEach(b=>bodies.push([b,b.scrollTop]));
+  el._lastHtml=h;el.innerHTML=h;
+  if(!editing)return;
+  for(const id in vals){const e2=document.getElementById(id);if(e2&&e2!==document.activeElement)e2.value=vals[id]}
+  for(const [b,st] of bodies){if(st>0)b.scrollTop=st}
+  if(act&&act.id){
+    const e2=document.getElementById(act.id);
+    if(e2){e2.focus();try{
+      if(act.type!=="number"&&act.selectionStart!=null&&e2.setSelectionRange)e2.setSelectionRange(act.selectionStart,act.selectionEnd);
+    }catch(_){}}
+  }
 }
 function renderIsland(){
   islandEl.classList.toggle("open",ISLAND_OPEN);
@@ -865,7 +884,7 @@ function dipSegUI(){
   document.getElementById("segCompose").classList.toggle("sel",DIP_SHEET_TAB==="compose");
 }
 function penTxt(kind,pid){const p=(DIP_TREATIES.penalties||[]).find(x=>x.kind===kind&&x.other===String(pid));return p?(' 💔违约金：我方赔 '+fmt(p.mine)+' 元 / 对方赔 '+fmt(p.theirs)+' 元'):''}
-const TLAB={passage:"借道",trade:"交易",gift:"赠送",alliance:"🤝 结盟",nap:"互不侵犯",ceasefire:"🕊 停战/调停",tribute:"💰 岁币",
+const TLAB={passage:"借道",trade:"交易",gift:"赠送",alliance:"🤝 结盟",nap:"互不侵犯",ceasefire:"🕊 和平条约",tribute:"💰 岁币",
   ultimatum:"⚔ 最后通牒",lease:"🏘 租借领土",loan:"💰 战争贷款",intel:"🕵 情报交易",
   defpact:"🛡 共同防御",merc:"🪖 雇佣兵",sanction:"🚫 联合制裁",
   econunion:"💠 经济同盟",techshare:"🔬 技术共享",dmz:"🚧 非军事区",basing:"🎖 驻军权",guarantee:"🛡 安全保证",
@@ -977,7 +996,7 @@ function renderDipSheet(){
       let cnt=0;
       // —— 外交关系 ——
       h+='<div class="dipGroup"><div class="sec">外交关系</div>';
-      if(T.wars.length)for(const pid of T.wars){cnt++;h+='<div class="dipRow"><span style="color:var(--red)">⚔ 交战中：<span class="name">'+esc(pname(pid))+'</span></span> <button class="pbtn" onclick="openDipForm({to:\''+pid+'\',type:\'ceasefire\'})">🕊 提议停战</button></div>';}
+      if(T.wars.length)for(const pid of T.wars){cnt++;h+='<div class="dipRow"><span style="color:var(--red)">⚔ 交战中：<span class="name">'+esc(pname(pid))+'</span></span> <button class="pbtn" onclick="openDipForm({to:\''+pid+'\',type:\'ceasefire\'})">🕊 提议和平</button></div>';}
       if(T.allies.length)for(const x of T.allies){cnt++;h+='<div class="dipRow"><span>🤝 盟友：<span class="name">'+esc(pname(x.pid))+'</span>'+(x.secret?' 🔒秘密':'')+penTxt('alliance',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'alliance\')">解盟</button></div>';}
       if(T.naps.length)for(const x of T.naps){cnt++;h+='<div class="dipRow"><span>📃 互不侵犯：<span class="name">'+esc(pname(x.pid))+'</span>'+(x.secret?' 🔒秘密':'')+penTxt('nap',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'nap\')">撕毁</button></div>';}
       if(T.defpacts&&T.defpacts.length)for(const x of T.defpacts){cnt++;h+='<div class="dipRow"><span>🛡 共同防御：<span class="name">'+esc(pname(x.pid))+'</span>'+(x.secret?' 🔒秘密':'')+penTxt('defpact',x.pid)+'</span> <button class="pbtn" onclick="dipRevoke(\''+x.pid+'\',\'defpact\')">解除</button></div>';}
@@ -1026,12 +1045,13 @@ function dipComposeHTML(){
   }
   h+='</select> <select id="dipType" onchange="DIP_TYPE=this.value;renderDipSheet()">';
   const GR=[["基础外交",["trade","gift","passage"]],
+            ["停战和平",["ceasefire"]],
             ["军事同盟",["alliance","nap","defpact","guarantee","armlimit","merc","dmz","basing"]],
             ["经济贸易",["econunion","techshare","tribute","loan","lease","sanction"]],
-            ["情报与争议",["intel","ultimatum","arbitrate","ceasefire"]]];
+            ["情报与争议",["intel","ultimatum","arbitrate"]]];
   const LBL={trade:"交易",gift:"赠送",passage:"借道请求",alliance:"🤝 结盟",nap:"互不侵犯",
     defpact:"🛡 共同防御",guarantee:"🛡 安全保证",econunion:"💠 经济同盟",techshare:"🔬 技术共享",
-    ceasefire:"🕊 停战/调停",tribute:"💰 岁币",ultimatum:"⚔ 最后通牒",lease:"🏘 租借领土",
+    ceasefire:"🕊 和平条约（可附条款）",tribute:"💰 岁币",ultimatum:"⚔ 最后通牒",lease:"🏘 租借领土",
     loan:"💰 战争贷款",intel:"🕵 情报交易",merc:"🪖 雇佣兵",sanction:"🚫 联合制裁",
     dmz:"🚧 非军事区",basing:"🎖 驻军权",armlimit:"🎖 军备限制",arbitrate:"⚖ 国际仲裁"};
   for(const g of GR){h+='<optgroup label="'+g[0]+'">';for(const v of g[1])h+='<option value="'+v+'"'+(DIP_TYPE===v?" selected":"")+'>'+LBL[v]+'</option>';h+='</optgroup>';}
@@ -1087,11 +1107,19 @@ function dipComposeHTML(){
   }else if(DIP_TYPE==="ceasefire"){
     const toSel2=document.getElementById("dipTo");
     if(toSel2&&T.wars.indexOf(toSel2.value)>=0){
-      h+='<div class="dim" style="margin-top:4px">和平条款（可选，接受即原子生效——割地赔款换和平）</div>';
-      h+='<div><input id="giveMoney" type="number" min="0" placeholder="我方赔款元" style="width:85px">'
-        +'<input id="giveRegion" class="dipR" type="number" placeholder="我方割地#" style="width:85px"></div>';
-      h+='<div><input id="wantMoney" type="number" min="0" placeholder="索要赔款元" style="width:85px">'
-        +'<input id="wantRegion" class="dipR" type="number" placeholder="索要割地#" style="width:85px"></div>';
+      h+='<div class="dim" style="margin-top:4px">和平条款（可选，接受即原子生效——赔款/割地/军队换和平）</div>';
+      h+='<div class="dim">我方付出</div>';
+      h+='<div><input id="giveMoney" type="number" min="0" placeholder="赔款元" style="width:85px">'
+        +'<input id="giveRegion" class="dipR" type="number" placeholder="割地#" style="width:85px"></div>';
+      h+='<div><input id="giveTroops" type="number" min="0" placeholder="军队数" style="width:70px">'
+        +'<input id="giveSrc" class="dipR" type="number" placeholder="来源#" style="width:70px">'
+        +'<input id="giveDst" class="dipR" type="number" placeholder="送入对方地#" style="width:90px"></div>';
+      h+='<div class="dim">我方要求（对方付出）</div>';
+      h+='<div><input id="wantMoney" type="number" min="0" placeholder="索赔款元" style="width:85px">'
+        +'<input id="wantRegion" class="dipR" type="number" placeholder="索割地#" style="width:85px"></div>';
+      h+='<div><input id="wantTroops" type="number" min="0" placeholder="索军队数" style="width:70px">'
+        +'<input id="wantSrc" class="dipR" type="number" placeholder="对方来源#" style="width:70px">'
+        +'<input id="wantDst" class="dipR" type="number" placeholder="送入我方地#" style="width:90px"></div>';
     }else{
       h+='<div class="dim" style="margin-top:4px">第三方调停：结束对方全部战争并自动互不侵犯（不可附条款）</div>';
     }
@@ -1162,8 +1190,10 @@ function dipSend(){
   }else if(t==="sanction"){
     gv.money=dipNum("giveMoney");wt.money=dipNum("wantMoney");term=dipNum("dipTerm");
   }else if(t==="ceasefire"){
-    gv.money=dipNum("giveMoney");gv.region=dipRid("giveRegion");
-    wt.money=dipNum("wantMoney");wt.region=dipRid("wantRegion");
+    gv.money=dipNum("giveMoney");gv.troops=dipNum("giveTroops");
+    gv.src=dipRid("giveSrc");gv.dst=dipRid("giveDst");gv.region=dipRid("giveRegion");
+    wt.money=dipNum("wantMoney");wt.troops=dipNum("wantTroops");
+    wt.src=dipRid("wantSrc");wt.dst=dipRid("wantDst");wt.region=dipRid("wantRegion");
   }else if(t==="dmz"){
     gv.region=dipRid("giveRegion");term=dipNum("dipTerm");
   }else if(t==="basing"){
@@ -2307,7 +2337,12 @@ function drawOwnership(){
 function armyPos(a){
   const path=a.path;
   if(!path||path.length<2)return REG[path[0]]||null;
+  // 走出来：服务器每秒才推一次 pos_km，用收到时刻的速度外推插值（封顶 1.4s 防止交战/到达时冲过头）
   let d=a.pos_km;
+  if(a._c&&!PAUSED&&PHASE==="playing"){
+    const el=Math.min(Date.now()-a._c.ts,1400);
+    if(el>0)d=Math.min(a.total_km,a._c.km+armySpeed(a)*el/1000);
+  }
   for(let s=0;s<path.length-1;s++){
     const A=REG[path[s]],B=REG[path[s+1]];
     if(!A||!B)continue;
@@ -2323,6 +2358,10 @@ function armyPos(a){
   }
   return REG[path[path.length-1]]||null;
 }
+// 军队收到时刻快照（外推基准）：mm_state / mm_delta 每次带 armies 都重新打点
+function stampArmies(){const t=Date.now();for(const a of ARMIES)a._c={km:a.pos_km,ts:t}}
+// 行军动画：有军队在移动时低频持续重绘（底图走缓存复用路径，只有覆盖层重绘，开销小）
+setInterval(()=>{if(PHASE==="playing"&&!PAUSED&&ARMIES.length)schedule()},160);
 function havKm(A,B){
   const p=Math.PI/180;
   const dlat=(B.lat-A.lat)*p,dlon=(B.lon-A.lon)*p;
@@ -3047,7 +3086,7 @@ function renderPanel(){
     h+='<div class="dipGroup"><div class="sec">军事</div>';
     if(DIP_TREATIES.wars&&DIP_TREATIES.wars.indexOf(opid)>=0){
       h+='<div class="dipRow"><span class="name" style="color:var(--red)">⚔ 交战中</span>'
-        +'<div style="width:100%"><button class="ghost" onclick="openDipForm({to:\''+opid+'\',type:\'ceasefire\'})">🕊 提议停战</button></div></div>';
+        +'<div style="width:100%"><button class="ghost" onclick="openDipForm({to:\''+opid+'\',type:\'ceasefire\'})">🕊 提议和平（可附赔款/割地/军队条款）</button></div></div>';
     }else if((PLAYERS[opid]||{}).alive!==false){
       h+='<div class="dipRow"><span class="name">宣战</span>'
         +'<div style="width:100%"><button class="ghost" onclick="quickWar(\''+opid+'\')">⚔ 对其宣战</button>'
