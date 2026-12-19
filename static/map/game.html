@@ -585,10 +585,12 @@ function setHTMLIfChanged(el,h){
   const act=document.activeElement, editing=el.contains(act);
   const vals={};
   if(editing)el.querySelectorAll("input,textarea,select").forEach(i=>{if(i.id)vals[i.id]=i.value});
-  const bodies=[];
-  el.querySelectorAll(".pBody").forEach(b=>bodies.push([b,b.scrollTop]));
+  const sts=[];
+  el.querySelectorAll(".pBody").forEach(b=>sts.push(b.scrollTop));
   el._lastHtml=h;el.innerHTML=h;
-  for(const [b,st] of bodies){if(st>0)b.scrollTop=st}
+  // 关键：innerHTML 替换后旧节点已脱离文档，必须重新查新节点再恢复 scrollTop
+  const nb=el.querySelectorAll(".pBody");
+  sts.forEach((st,i)=>{if(st>0&&nb[i])nb[i].scrollTop=st});
   if(!editing)return;
   for(const id in vals){const e2=document.getElementById(id);if(e2&&e2!==document.activeElement)e2.value=vals[id]}
   if(act&&act.id){
