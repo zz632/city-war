@@ -580,16 +580,17 @@ function myStats(){
 function setHTMLIfChanged(el,h){
   if(el._lastHtml===h)return;
   // 周期广播触发的整块重绘会重置表单与滚动：
-  // 先记住面板里正在编辑的输入值/焦点/内容区滚动位置，替换后恢复（修征兵数字被重置、建造后跳顶）
+  // 先记住输入值/焦点/内容区滚动位置，替换后恢复（修征兵数字被重置、建造后跳顶）。
+  // 滚动恢复无条件执行——Safari 点击按钮不设焦点，不能以焦点为前提
   const act=document.activeElement, editing=el.contains(act);
   const vals={};
   if(editing)el.querySelectorAll("input,textarea,select").forEach(i=>{if(i.id)vals[i.id]=i.value});
   const bodies=[];
-  if(editing)el.querySelectorAll(".pBody").forEach(b=>bodies.push([b,b.scrollTop]));
+  el.querySelectorAll(".pBody").forEach(b=>bodies.push([b,b.scrollTop]));
   el._lastHtml=h;el.innerHTML=h;
+  for(const [b,st] of bodies){if(st>0)b.scrollTop=st}
   if(!editing)return;
   for(const id in vals){const e2=document.getElementById(id);if(e2&&e2!==document.activeElement)e2.value=vals[id]}
-  for(const [b,st] of bodies){if(st>0)b.scrollTop=st}
   if(act&&act.id){
     const e2=document.getElementById(act.id);
     if(e2){e2.focus();try{
