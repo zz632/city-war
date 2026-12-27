@@ -37,6 +37,9 @@ jobs:
           IGNORE = [
               ".git*", ".github/*", "citywar-entry/*", "data/*", "node_modules/*",
               "__pycache__/*", "**/__pycache__/*", "*.pyc", ".DS_Store",
+              # 开发材料不属于 Space 运行包，避免随 main 的全量同步上传。
+              "design/*", "AI_HANDOFF/*", "AI_COLLABORATION.md", "tests/*",
+              "requirements-dev.txt", "game/mapmode/seat_auth.py",
               "CHANGELOG.local.md", "gen_icons.py", "auto_push.sh",
               "proxy_rescue.py", "hf_deploy.py", "*.local.md",
           ]

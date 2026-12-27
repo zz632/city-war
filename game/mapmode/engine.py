@@ -753,6 +753,8 @@ class MapGame:
                 return False, '地块不存在'
             if r and r['owner'] is not None:
                 return False, '该地块已被占领'
+            if r and r['troops'] > 0 and r['garrison'] != pid:
+                return False, '该无主地块有其他玩家驻军，无法殖民'
             # 范围：相邻或军队到达（有己方驻军）
             has_garrison = r and r['garrison'] == pid and r['troops'] > 0
             near = any(mdata.adjacent(own, region_i) for own in self._player_regions(pid))
@@ -1017,26 +1019,6 @@ class MapGame:
                     dirty_regions.add(i)
                 dirty_players.add(r['owner'])
 
-            # 1a+) 科技/国策倒计时（双树 S10）：到点完成 → 永久生效，随 dirty_players 增量广播（my_tree）
-            for sp, st in list(self.tree.items()):
-                p = self.players.get(sp)
-                if not p or not p.alive:
-                    continue
-                tp = st.get('tech_prog')
-                if tp and self.sec >= tp['end_at']:
-                    st['tech_prog'] = None
-                    st['techs_done'].append(tp['id'])
-                    dirty_players.add(sp)
-                fp = st.get('focus_prog')
-                if fp and self.sec >= fp['end_at']:
-                    st['focus_prog'] = None
-                    st['focus_done'].append(fp['id'])
-                    node = FOCUS_TREE.get(fp['id'])
-                    # 国策即时结算效果：外交免冷却次数（万国公报/大国地位，存入树状态随快照持久化）
-                    if node and node['fx'].get('dip_free_count'):
-                        st['dip_free'] = st.get('dip_free', 0) + int(node['fx']['dip_free_count'])
-                    dirty_players.add(sp)
-
             # 1b) 岁币（规则 14.5）：每秒资金流，付不出则付余额下限
             for tid in list(self.tributes.keys()):
                 t = self.tributes[tid]
@@ -1225,6 +1207,28 @@ class MapGame:
             for i in list(self.battles.keys()):
                 self._resolve_battle_tick(i, dt, dirty_players)
                 dirty_regions.add(i)
+
+            # 科技/国策在本 Tick 的经济、行军和战斗等效果消费点之后完成。
+            # 因而 Tick 期间到期的节点从下一次 Tick 起统一生效，避免同一 Tick
+            # 内不同子系统看到不同的已完成科技/国策集合。
+            for sp, st in list(self.tree.items()):
+                p = self.players.get(sp)
+                if not p or not p.alive:
+                    continue
+                tp = st.get('tech_prog')
+                if tp and self.sec >= tp['end_at']:
+                    st['tech_prog'] = None
+                    st['techs_done'].append(tp['id'])
+                    dirty_players.add(sp)
+                fp = st.get('focus_prog')
+                if fp and self.sec >= fp['end_at']:
+                    st['focus_prog'] = None
+                    st['focus_done'].append(fp['id'])
+                    node = FOCUS_TREE.get(fp['id'])
+                    # 国策即时奖励只在完成转换时发放一次，并随快照持久化。
+                    if node and node['fx'].get('dip_free_count'):
+                        st['dip_free'] = st.get('dip_free', 0) + int(node['fx']['dip_free_count'])
+                    dirty_players.add(sp)
 
             # 4) 出局与胜负
             for pid, p in list(self.players.items()):
@@ -1724,6 +1728,49 @@ class MapGame:
         }
 
     @staticmethod
+    def _clean_intel_payload(give, want, term):
+        """Validate and normalize the fields that an intel proposal settles."""
+        if give is None:
+            give = {}
+        if not isinstance(give, dict):
+            raise ValueError('情报价格格式无效')
+        if set(give) - {'money'}:
+            raise ValueError('情报提案只能包含价格，不能附带其他出价条件')
+
+        if want is None:
+            want = {}
+        if not isinstance(want, dict):
+            raise ValueError('情报提案的要求字段格式无效')
+        if want:
+            raise ValueError('情报提案不能附带要求条件')
+
+        def _integer(value, label, missing_as_zero=False):
+            if value is None and missing_as_zero:
+                return 0
+            if isinstance(value, bool):
+                raise ValueError('%s必须是整数' % label)
+            if isinstance(value, int):
+                return value
+            if isinstance(value, float):
+                if not value.is_integer():
+                    raise ValueError('%s必须是整数' % label)
+                return int(value)
+            if isinstance(value, str) and value.strip():
+                try:
+                    return int(value)
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            raise ValueError('%s必须是整数' % label)
+
+        price = _integer(give.get('money', 0), '情报价格', missing_as_zero=True)
+        if price < 0:
+            raise ValueError('情报价格不能为负数')
+        duration = _integer(term, '情报时效')
+        if duration <= 0 or duration > 86400:
+            raise ValueError('情报时效需在 1~86400 秒')
+        return {'money': price}, {}, duration
+
+    @staticmethod
     def _money_only(side):
         """条约类 payload：只保留资金字段（作为违约金条款）"""
         side = side or {}
@@ -1985,10 +2032,11 @@ class MapGame:
             # 外交提案冷却（S10 新机制，国策「万国公报/大国地位」的修正对象）：
             # 冷却期内可消耗树状态 dip_free（免冷却次数）强制发起；计入所有提案类型（现实语义：外交照会需走流程）
             until = self.dip_cd.get(str(pid), 0)
+            use_free = False
             if self.sec < until:
                 st = self._tstate(pid)
                 if st['dip_free'] > 0:
-                    st['dip_free'] -= 1   # 消耗一次免冷却（万国公报 +1 / 大国地位再 +1）
+                    use_free = True
                 else:
                     return False, '外交行动冷却中（剩 %d 秒）' % int(until - self.sec)
             TYPES = ('passage', 'trade', 'gift', 'alliance', 'nap', 'ceasefire', 'tribute',
@@ -1999,8 +2047,14 @@ class MapGame:
                           'armlimit')
             if ptype not in TYPES:
                 return False, '未知提案类型'
-            give = self._clean_side(give)
-            want = self._clean_side(want)
+            if ptype == 'intel':
+                try:
+                    give, want, term = self._clean_intel_payload(give, want, term)
+                except ValueError as exc:
+                    return False, str(exc)
+            else:
+                give = self._clean_side(give)
+                want = self._clean_side(want)
             pair = tuple(sorted((str(pid), str(to_pid))))
             if ptype in ('passage', 'alliance', 'nap', 'econunion', 'techshare', 'guarantee'):
                 # give.money/want.money = 双方各自违约金（可选，撕毁/背叛时自动赔付对方）
@@ -2170,9 +2224,7 @@ class MapGame:
                     return False, '贷款期限需在 1~86400 秒'
             elif ptype == 'intel':
                 # 情报交易：to 付款购买对 from 军情的 term 秒可见权
-                term = int(term or 0)
-                if term <= 0 or term > 86400:
-                    return False, '情报时效需在 1~86400 秒'
+                pass
             else:
                 if ptype == 'gift' and (want['money'] or want['troops']
                                         or want['region'] is not None):
@@ -2197,8 +2249,12 @@ class MapGame:
                 prop['deadline'] = self.sec + prop['term']   # 游戏秒（暂停冻结，防暂停逃通牒）
             self.next_prop_id += 1
             self.proposals[prop['id']] = prop
-            # 提案发起成功 → 进入外交冷却（免冷却消耗不刷新冷却，本秒内可继续用余下次数）
-            self.dip_cd[str(pid)] = self.sec + DIP_CD_SECS
+            # 只在提案成功时消费免费次数。免费行动绕过当前冷却但不延长它；
+            # 正常行动仍从成功时刻开始基础冷却。
+            if use_free:
+                self._tstate(pid)['dip_free'] -= 1
+            else:
+                self.dip_cd[str(pid)] = self.sec + DIP_CD_SECS
             return True, prop
 
     def dip_respond(self, pid, prop_id, accept):
@@ -2416,17 +2472,29 @@ class MapGame:
                 return True, {'action': 'accepted', 'prop': prop, 'lid': lid}
             if prop['type'] == 'intel':
                 # 情报交易：to 付款购买对 from 军情的 term 秒可见权（渗透堡垒）
-                price = prop['give']['money']
-                tp = self.players[prop['to']]
+                try:
+                    give, want, duration = self._clean_intel_payload(
+                        prop.get('give'), prop.get('want'), prop.get('term')
+                    )
+                except ValueError as exc:
+                    return False, '情报提案数据无效：%s' % exc
+                price = give['money']
+                tp = self.players.get(prop.get('to'))
+                fp = self.players.get(prop.get('from'))
+                if not tp or not fp:
+                    return False, '情报提案玩家状态无效'
                 if tp.money < price:
                     return False, '买方资金不足'
+                prop['give'] = give
+                prop['want'] = want
+                prop['term'] = duration
                 if price > 0:
                     tp.money -= price
-                    self.players[prop['from']].money += price
+                    fp.money += price
                 iid = self.next_prop_id
                 self.next_prop_id += 1
                 self.intel[iid] = {'about': prop['from'], 'viewer': prop['to'],
-                                   'left': float(prop['term'])}
+                                   'left': float(duration)}
                 del self.proposals[prop['id']]
                 return True, {'action': 'accepted', 'prop': prop}
             dirty = set()
@@ -2592,8 +2660,9 @@ class MapGame:
             return True, b
 
     def _cleanup_player(self, pid):
-        """玩家退场清理：借道/提案/条约/岁币/租约/贷款/情报/共同防御/雇佣兵/制裁"""
+        """玩家退场清理外交关系、持续义务及已无效的科技/国策状态"""
         sp = str(pid)
+        self.tree.pop(sp, None)
         self.passage = {(g, t) for (g, t) in self.passage if g != sp and t != sp}
         self.proposals = {k: v for k, v in self.proposals.items()
                           if v['from'] != sp and v['to'] != sp}

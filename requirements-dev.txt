@@ -1,0 +1,2 @@
+# Development and regression-test dependencies; not used by server deployments.
+pytest>=8.3,<9
