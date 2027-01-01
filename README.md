@@ -11,191 +11,86 @@ license: mit
 
 # 城池战争 CityWar
 
-多人策略游戏，支持本地局域网和在线游戏。后端使用 Python Flask + Socket.IO，前端使用 HTML/CSS/JavaScript，桌面端通过 pywebview 嵌入原生窗口。UI 遵循 Apple Human Interface Guidelines（全站设计令牌层 `static/css/apple.css`，自动适配系统浅色/深色外观）。
+CityWar 是一款多人策略游戏，提供经典回合制和 Map Mode 实时地图两种玩法。浏览器是主要客户端；桌面启动器以 pywebview 打开本地或在线服务。
 
-游戏包含两种模式，创建房间时二选一：
+- **经典模式**：玩家按轮提交行动，服务器统一结算；包含攻城、防守、打野、约战、技能卡、拍卖和联盟等机制。
+- **Map Mode**：在世界区域地图上选择出生地，经营领土、建设、征兵、行军、战斗并进行外交。研究和国策由游戏时钟推进。
+- **联机**：Flask 提供页面和 HTTP API，Flask-SocketIO 负责大厅、对局操作和状态广播。
 
-- **经典模式**：回合制城池攻防 + 技能卡
-- **地图模式**：世界地图实时制大乱斗（2026 新增，持续开发中）
+分类指南见网站 [`/docs`](http://localhost:5000/docs)。地图说明见 [地图模式规则](地图模式规则.md)；具体数值以当前服务端实现为准。
 
-## 地图模式（实时制，当前开发重心）
+## 快速开始
 
-> 详细规则见 [地图模式规则.md](地图模式规则.md)。
+建议使用 Python 3.11（仓库 `runtime.txt` 指定 3.11.12）。
 
-### 概览
-
-| 项 | 内容 |
-|---|---|
-| 对局规模 | 16 人以上大乱斗，仅真人玩家 |
-| 底图 | 世界地图（4096px 墨卡托渲染，一级行政区为地块） |
-| 时间 | 真实时：服务器每秒 tick 结算（收入/兵耗/建造/行军/战斗） |
-| 开局 | 自选出生地（互相保密）+ 启动资金公式 + 自选主题色 + 5 分钟开局保护期 |
-| 胜负 | 场上只剩 1 名玩家获胜；失去所有地块出局转观战 |
-| 暂停 | 全员投票暂停，tick 冻结 |
-
-### 核心系统
-
-- **经济**：人口产出收入（人口/600 元/秒）、农场持续加人口、工厂提升人均收入、研究院降殖民价并增强军队
-- **建筑**：堡垒 / 瞭望塔 / 农场 / 工厂 / 港口 / 营地 / 研究院（每地每类限一座，可拆除）
-- **军事**：按量拆分调兵、海（含河湖）行军速度 ×2、按比例损耗战斗公式（防御减伤型）、民兵守空城、战利品与占领掠夺
-- **视野**：全图明 + 军情按地设雾，瞭望塔强制侦察、堡垒隐藏部队
-
-### 外交系统（聊天 + 提案 + 条约）
-
-- **聊天**：公开频道 / 私聊 / 群聊（全员同意入群制），私聊消息触发灵动岛胶囊提醒 + 红点
-- **提案**：借道许可、赠送、交易（资金/军队/地块任意组合，接受即原子结算）
-- **条约体系（21 种）**：
-  - 同盟 / 互不侵犯 / 停战 / 岁币 / 最后通牒（超时自动宣战）
-  - 租借领土（租期禁征兵）/ 战争贷款（违约自动宣战追债）/ 情报交易 / 第三方调停
-  - 和平条款（停战 + 割地赔款原子生效）/ 共同防御（北约式自动参战）/ 雇佣兵 / 联合制裁（削减 = 出资 ÷ 目标收入）
-  - 经济同盟（+15%/盟友，封顶 +60%）/ 技术共享 / 非军事区 / 驻军权
-  - 秘密条约（7 类可保密缔约，触发自动曝光）/ 安全保证（单向自动参战）
-  - 违约金条款（撕毁条约自动赔付）/ 军备限制（兵力上限自动拦截征兵）/ 国际仲裁（第三方有约束力裁决）
-- **宣战**：单边动作无需同意，全房间广播；对盟友宣战 = 背叛自动撕约
-
-## 经典模式（回合制）
-
-### 游戏简介
-
-- **人数**：2-8 人
-- **胜利条件**：成为最后存活的玩家
-
-每位玩家初始拥有 **100 个城池**，每轮选择一种行动。当城池数降至 0 以下时玩家死亡，最后存活者获胜。
-
-### 回合操作
-
-| 操作 | 说明 |
-|------|------|
-| **攻城** | 选择一名玩家，使其城池减少 20（第 6 轮后为 40）。若双方互攻，各自伤害减少 100（最低为 0） |
-| **守城** | 本回合被攻城时生效：攻击方城池减少 10（第 6 轮后为 20），转移给防御方 |
-| **打野** | 与系统猜拳。**胜**：随机获得一张技能卡；**负**：城池增加 10（第 6 轮后为 20）；平局算胜 |
-| **约战** | 选择玩家并设赌注（上限为双方较低城池数的 60%），进行俄罗斯轮盘赌 |
-| **修城**（第 6 轮起） | 立即获得 40 城池，但本轮受到伤害时伤害翻倍且修城失效 |
-| **结盟**（第 6 轮起） | 邀请一名玩家结盟（需对方同意）。盟期内双方伤害与奖励平分 |
-
-### 拍卖会与技能卡
-
-第 6 轮起每两轮举行技能卡拍卖（起拍价 = 最低城池数存活者，30 秒时限）。技能卡共 20 张：攻击类 / 防御类 / 资源类 / 特殊类（详见游戏内帮助）。
-
-## 安装与运行
-
-### 方式一：下载可执行文件（推荐，无需安装 Python）
-
-前往 [Releases](https://github.com/zz632/city-war/releases) 页面下载对应平台的压缩包：
-
-| 平台 | 服务器 | 客户端 |
-|------|--------|--------|
-| macOS | `city-war-server-macos-universal.zip` | `city-war-client-macos-universal.zip` |
-| Windows | `city-war-server-windows-universal.zip` | `city-war-client-windows-universal.zip` |
-| Linux (Ubuntu) | `city-war-server-linux-ubuntu-universal.tar.gz` | `city-war-client-linux-universal.tar.gz` |
-
-解压后先启动 `citywar-server`（服务器），再启动 `citywar-client`（客户端）即可游戏。局域网内设备也可直接用浏览器访问服务器地址。
-
-### 在线游戏
-
-访问在线服务器即可与朋友远程对战，无需自建服务器。在线游戏需要注册账号登录。
-
-客户端启动后选择"在线游戏"即可自动连接在线服务器；也可直接在浏览器中访问在线服务器地址。
-
-### 在线游戏部署（Hugging Face Spaces，免费无需信用卡）
-
-1. 注册 [Hugging Face](https://huggingface.co/) 账号（无需信用卡）
-2. 新建 Space → 选择 **Docker** 类型 → 命名如 `citywar`
-3. 将代码推送到 Space 的 Git 仓库
-4. Space 会自动构建并启动，访问地址为 `https://你的用户名-citywar.hf.space`
-5. 将 `run.py` 中的 `ONLINE_URL` 改为你的 Space 地址
-
-免费额度：2 核 vCPU + 16GB 内存，48 小时无访问会休眠。
-
-### 本地游戏 vs 在线游戏
-
-| | 本地游戏 | 在线游戏 |
-|---|---|---|
-| 登录 | 可选（支持游客模式） | 必须注册/登录 |
-| 网络 | 局域网 | 互联网 |
-| 服务器 | 自建（`server.py`） | 云端托管 |
-| 多端 | 手机浏览器可加入 | 任何设备浏览器均可 |
-
-### 方式二：从源码运行
-
-**环境要求：** Python 3.9+
-
-**安装依赖：**
-
-```bash
-pip install -r requirements.txt
-```
-
-**启动游戏服务器：**
-
-```bash
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 python3 server.py
 ```
 
-服务器默认在 `http://localhost:5000` 启动（如端口被占用会自动切换），同时显示局域网访问地址。
+Windows 激活命令：`.venv\Scripts\activate`。服务默认监听 5000 端口，可使用 `python3 server.py --port 5001` 指定端口。打开 `http://localhost:5000` 创建房间并分享房间号；局域网玩家访问服务器的局域网地址即可加入。
 
-**启动游戏客户端：**
+`python3 run.py` 启动 pywebview 桌面入口。在线模式的登录要求由部署的 `ONLINE_MODE` 配置决定。
 
-```bash
-python3 run.py
+## 游戏模式
+
+### 经典模式
+
+房间默认上限 8 人，开始至少需要两名非观战玩家。玩家在行动阶段提交行动，完成后由服务器统一结算。行动包括攻城、防守、打野、约战和跳过；从第 3 轮起可修城、结盟或解盟。技能卡、拍卖、决斗和特殊状态由事件层与房间管理器共同处理。最后剩下的存活玩家获胜。
+
+### Map Mode
+
+房间创建时建立地图对局。选地阶段玩家选择出生区域；玩家都选好且没有冲突后，房主才能开始。服务端限制地图房间人数为 2 至 32 人。
+
+开局后，服务器按游戏时钟结算经济、人口、建筑队列、军队移动和战斗。玩家可殖民、征兵、建设/拆除、调兵、设置军情公开，并进行科技研究、国策推进和外交。暂停通过玩家投票处理，地图视野按玩家过滤。
+
+主要实现位于 `game/mapmode/engine.py`、`game/mapmode/data.py` 和 `static/map/game.html`。服务端拒绝殖民存在其他玩家正数驻军的无主地。规则参数以当前引擎实现为准。
+
+## 房间与通信
+
+首页可创建或加入房间，房间号为短数字代码，可设置密码。大厅支持聊天、观战和房间管理；经典模式支持添加 AI 玩家。游戏页面分别为 `/game/<room_id>`（经典）与 `/mgame/<room_id>`（地图）；`/map` 是地图入口/预览页。
+
+前端通过 Socket.IO 发送操作并接收状态。Map Mode 常见操作由 `mm_action` 进入引擎，状态由 `mm_state` 与 `mm_delta` 同步。
+
+## 本地开发与测试
+
+服务端依赖可以单独安装：
+
+```sh
+python -m pip install -r requirements-server.txt
 ```
 
-客户端会打开桌面窗口，选择"本地游戏"后输入服务器地址和端口即可连接。同一台电脑不可多开客户端。
+`requirements.txt` 还包含 pywebview 桌面端依赖。Map Mode 回归测试使用 pytest：
 
-**直接用浏览器访问：**
-
-局域网内的设备（包括手机）可直接在浏览器中输入服务器地址访问游戏，同一设备不可重复加入同一房间。
-
-## 项目结构
-
-```
-city-war/
-├── server.py               # 服务器启动器（独立运行）
-├── run.py                  # 游戏客户端启动器（pywebview 桌面窗口）
-├── app.py                  # Flask 主应用（不可独立运行）
-├── Dockerfile              # Hugging Face Spaces 部署配置
-├── requirements.txt        # Python 依赖（含客户端）
-├── requirements-server.txt # 服务端依赖（仅 Flask 等）
-├── 地图模式规则.md          # 地图模式完整规则文档
-├── game/
-│   ├── models.py           # 数据模型、技能卡定义
-│   ├── manager.py          # 房间管理器（经典模式核心引擎）
-│   ├── logic.py            # 经典模式回合结算
-│   ├── skills.py           # 技能卡效果实现
-│   ├── diplomacy.py        # 经典模式外交
-│   ├── persistence.py      # 对局持久化（MongoDB）
-│   ├── ai_player.py        # AI 玩家
-│   └── mapmode/            # 地图模式（实时制）
-│       ├── engine.py       # 核心引擎（tick 结算/经济/战斗/条约体系）
-│       ├── data.py         # 地块数据加载
-│       └── persistence.py  # 对局快照持久化（重启恢复）
-├── websocket/
-│   └── events.py           # Socket.IO 事件处理与游戏流程（含地图模式外交事件）
-├── static/
-│   ├── css/
-│   │   ├── apple.css       # Apple HIG 设计令牌层（全站共享，深色模式）
-│   │   ├── main.css        # 主样式（组件布局）
-│   │   └── reset.css       # CSS 重置
-│   ├── js/
-│   │   ├── main.js         # 前端主逻辑
-│   │   ├── app.js          # 客户端连接逻辑
-│   │   ├── settings.js     # 用户自定义背景动态主题
-│   │   └── settings-page.js# 设置面板
-│   └── map/                # 地图模式前端（game.html 游戏 / index.html 入口）+ 世界地图数据
-└── templates/
-    ├── index.html          # 首页（登录/创建/加入房间）
-    ├── lobby.html          # 游戏大厅
-    ├── game.html           # 经典模式游戏页面
-    ├── connect.html        # 客户端连接页
-    └── admin.html          # 管理后台
+```sh
+python -m pip install -r requirements-dev.txt
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=. python3 -m pytest -p no:cacheprovider tests/mapmode/ -q
 ```
 
-## 技术栈
+测试用合成状态，不需启动 Web 服务或数据库；现有自动化测试主要覆盖 Map Mode，不代表完整经典模式测试套件。
 
-- **后端**：Python 3 + Flask + Flask-SocketIO（threading 模式）
-- **前端**：HTML5 + CSS3 + Vanilla JavaScript + Socket.IO Client；Canvas 世界地图渲染
-- **UI 规范**：Apple Human Interface Guidelines（SF 字体栈 / iOS 系统色板 / 浅深色自动适配 / 动态材质）
-- **桌面端**：pywebview（原生窗口嵌入）
-- **在线部署**：Hugging Face Spaces（免费，无需信用卡）
-- **防多开**：TCP 端口锁（客户端）+ IP 房间限制（服务端）
-- **用户系统**：在线模式注册/登录，本地模式支持游客
+## 配置与部署
+
+| 变量 | 用途 |
+|---|---|
+| `ONLINE_MODE` | 在线登录门禁及 Socket.IO async mode；识别 `1`、`true`、`yes`。 |
+| `PORT` | `server.py` 监听端口；默认 5000。 |
+| `SECRET_KEY` | Flask 会话密钥；生产环境应设强随机值。 |
+| `MONGODB_URI` | 可选 MongoDB 连接；持久化依赖实际连接成功。 |
+| `OAUTH_CALLBACK_URL` | OAuth 回调地址；第三方登录还需对应客户端凭据。 |
+
+Docker 安装 `requirements-server.txt`，`start.sh` 启动 nginx 和单 worker Gunicorn/eventlet。GitHub `main` 推送会触发 HF 同步。Railway 的实际构建、环境变量和数据库配置以平台设置为准。
+
+## 源码导航
+
+- `app.py`：Flask 页面/API、认证与应用初始化。
+- `websocket/events.py`：Socket.IO 事件与状态广播。
+- `game/models.py`、`game/manager.py`：经典模式模型和房间/回合管理。
+- `game/logic.py`：另有一套 `GameLogic`；当前经典模式主要运行路径以 `RoomManager` 和事件层为准。
+- `game/mapmode/`：地图引擎、区域数据和持久化。
+- `templates/`、`static/`：页面、客户端脚本和样式。
+- `docs/ai-history/`：维护架构、开发指南及风险记录。
+
+实现与说明不一致时，以当前源码为准。

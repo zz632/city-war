@@ -918,6 +918,12 @@ def index():
     return render_template('index.html')
 
 
+@app.route('/docs')
+@app.route('/docs/')
+def documentation():
+    return render_template('docs.html')
+
+
 @app.route('/map')
 @app.route('/map/')  # 两个路径都直接命中，避免 308 重定向被反代注入 :7860
 def map_page():
